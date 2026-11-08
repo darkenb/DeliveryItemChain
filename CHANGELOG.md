@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1
+
+- Shift-copying a distributor, pasting its settings, or saving it in a blueprint now carries the item chain and per-item limits to the new or pasted distributor, not only the game's own item. A distributor placed afterwards without copying starts with an empty chain.
+- One right click cancels a Shift-copied distributor (the game needed two); the cursor shows "Cancel Copy Settings [Right Click]".
+- Right click on the chain slot resets the chain; its hover text lists both mouse actions.
+- Guess Filter button shows whenever the own item or the chain is empty and the depot has items to fill it, and fills whichever is empty; it no longer picks an item the chain already carries as the own item.
+- An empty own item is no longer reported as an error while the chain carries items.
+- The chain slot icon updates at once after Guess Filter or any other change.
+- Works alongside BlueprintTweaks (paste locked recipes, undo): no dependency, its patches and these share the paste and build steps.
+
 ## 1.0.0
 
 First release.

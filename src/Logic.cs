@@ -71,6 +71,39 @@ namespace DeliveryItemChain
             if (Cursor > Slots.Length) Cursor = 0;
         }
 
+        // Copy/paste: the chain rides in the unused tail of the game's 128-int distributor parameters (the game uses 0-3).
+        const int Mark = 0x44494331, At = 64, MaxPacked = (128 - At - 2) / 2;
+
+        public static void Pack(Chain c, int[] p)
+        {
+            if (p == null || p.Length < 128) return;
+            Array.Clear(p, At, 128 - At);
+            int n = c == null ? 0 : Math.Min(c.Items.Length, MaxPacked);
+            p[At] = Mark;
+            p[At + 1] = n;
+            for (int i = 0; i < n; i++) { p[At + 2 + 2 * i] = c.Items[i]; p[At + 3 + 2 * i] = c.Limits[i]; }
+        }
+
+        // False when the array carries no chain block (copied by the game alone, or an old blueprint).
+        public static bool Unpack(int[] p, out Chain c)
+        {
+            c = null;
+            if (p == null || p.Length < 128 || p[At] != Mark || p[At + 1] < 0 || p[At + 1] > MaxPacked) return false;
+            int n = p[At + 1];
+            var items = new int[n];
+            var limits = new int[n];
+            for (int i = 0; i < n; i++) { items[i] = p[At + 2 + 2 * i]; limits[i] = Math.Max(0, p[At + 3 + 2 * i]); }
+            c = new Chain(items, limits);
+            return true;
+        }
+
+        public static void CopyBlock(int[] from, int[] to)
+        {
+            if (to == null || to.Length < 128) return;
+            if (from != null && from.Length >= 128 && from[At] == Mark) Array.Copy(from, At, to, At, 128 - At);
+            else to[At] = 0;  // a reused array must not keep an older chain
+        }
+
         public static int ParseLimit(string text) =>
             int.TryParse((text ?? "").Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n > 0 ? n : 0;
     }
@@ -100,6 +133,8 @@ namespace DeliveryItemChain
 
         public static long Key(int planetId, int dispenserId) => ((long)planetId << 32) | (uint)dispenserId;
         public static bool Empty => map.Count == 0;
+        public static int Version => version;  // bumps on every change, so the window redraws its slot
+        static volatile int version;
         public static Dictionary<long, Chain> Snapshot => map;
 
         public static Chain Get(int planetId, int dispenserId)
@@ -116,10 +151,11 @@ namespace DeliveryItemChain
                 if (chain == null || chain.Items.Length == 0) m.Remove(Key(planetId, dispenserId));
                 else m[Key(planetId, dispenserId)] = chain;
                 map = m;
+                version++;
             }
         }
 
-        public static void Replace(Dictionary<long, Chain> all) { lock (gate) map = all; }
+        public static void Replace(Dictionary<long, Chain> all) { lock (gate) { map = all; version++; } }
 
         public static void Export(BinaryWriter w)
         {
@@ -250,12 +286,24 @@ namespace DeliveryItemChain
         public static int SplitGuess(DispenserComponent d, int cap, Chain existing, out Chain rest)
         {
             var stock = FromStock(d).Items;
-            int first = d.filter == 0 && stock.Length > 0 ? stock[0] : 0;
+            int first = 0;
+            if (d.filter == 0)
+                foreach (int item in stock)
+                    if (existing == null || !existing.Has(item)) { first = item; break; }  // not an item the chain already carries
             int own = first != 0 ? first : d.filter;
             rest = existing ?? new Chain(new int[0], new int[0]);
             foreach (int item in stock)
                 if (item != own && !rest.Has(item) && rest.Extra(own) < cap) rest = rest.Toggle(item);
             return first;
+        }
+
+        // True when guessing would add something: a depot item the chain lacks, for an empty own item or a chain with room.
+        public static bool CanGuess(DispenserComponent d, Chain c, int cap)
+        {
+            if (d.filter < 0 || d.storage == null) return false;
+            foreach (int item in FromStock(d).Items)
+                if (c == null || !c.Has(item)) return d.filter == 0 || (c?.Extra(d.filter) ?? 0) < cap;
+            return false;
         }
 
         public static long Stock(DispenserComponent d, int item)
@@ -331,7 +379,7 @@ namespace DeliveryItemChain
         }
     }
 
-    [BepInPlugin(Guid, "BUG_DeliveryItemChain", "1.0.0")]
+    [BepInPlugin(Guid, "BUG_DeliveryItemChain", "1.0.1")]
     [BepInDependency("crecheng.DSPModSave")]
     [BepInDependency("Appun.DSP.plugin.MultiDistributor", BepInDependency.DependencyFlags.SoftDependency)]  // loaded first when present, for the hook
     public class Plugin : BaseUnityPlugin, IModCanSave
@@ -411,13 +459,33 @@ namespace DeliveryItemChain
         [HarmonyPostfix, HarmonyPatch(typeof(DispenserComponent), nameof(DispenserComponent.GuessFilter))]
         static void GuessPostfix(DispenserComponent __instance, PlanetFactory factory, int __state)
         {
-            if (__state != 0 || __instance.filter < 0 || __instance.storage == null || factory == null) return;
-            var existing = Store.Get(factory.planetId, __instance.id);
-            int filter = Pairing.SplitGuess(__instance, Tech.Capacity, existing, out var chain);
+            if (__state == 0) Guess(__instance, factory);
+        }
+
+        // Fills whichever is empty, the distributor's own item or the chain, from the depot stock.
+        public static void Guess(DispenserComponent d, PlanetFactory factory)
+        {
+            if (d == null || d.filter < 0 || d.storage == null || factory == null) return;
+            var existing = Store.Get(factory.planetId, d.id);
+            int filter = Pairing.SplitGuess(d, Tech.Capacity, existing, out var chain);
             bool grew = chain != existing && chain.Items.Length > 0;
-            if (grew) Store.Set(factory.planetId, __instance.id, chain);
-            if (filter > 0) factory.transport.SetDispenserFilter(__instance.id, filter);  // rebuilds pairs too
+            if (grew) Store.Set(factory.planetId, d.id, chain);
+            if (filter > 0) factory.transport.SetDispenserFilter(d.id, filter);  // rebuilds pairs too
             else if (grew) factory.transport.RefreshDispenserTraffic(0);
+        }
+
+        // The game's guess button only works on an empty own item; with one set it now fills the chain.
+        [HarmonyPrefix, HarmonyPatch(typeof(UIDispenserWindow), "OnGuessFilterButtonClick")]
+        static void GuessClickPrefix(UIDispenserWindow __instance, out int __state)
+        {
+            var d = __instance.factory == null || __instance.dispenserId <= 0 ? null : __instance.factory.transport.dispenserPool[__instance.dispenserId];
+            __state = d?.filter ?? 0;
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(UIDispenserWindow), "OnGuessFilterButtonClick")]
+        static void GuessClickPostfix(UIDispenserWindow __instance, int __state)
+        {
+            if (__state != 0 && __instance.factory != null && __instance.dispenserId > 0) Guess(__instance.factory.transport.dispenserPool[__instance.dispenserId], __instance.factory);
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(DispenserComponent), nameof(DispenserComponent.OnRematchPairs))]
@@ -442,6 +510,65 @@ namespace DeliveryItemChain
         static void RemovePostfix(PlanetTransport __instance, int id)
         {
             if (!Store.Empty && __instance.factory != null && Store.Get(__instance.factory.planetId, id) != null) Store.Set(__instance.factory.planetId, id, null);
+        }
+
+        // Shift-copy and paste: the game copies filter and modes only; the chain travels in the parameter tail.
+        [HarmonyPostfix, HarmonyPatch(typeof(BuildingParameters), nameof(BuildingParameters.CopyFromFactoryObject))]
+        static void CopyPostfix(ref BuildingParameters __instance, int objectId, PlanetFactory factory, bool __result)
+        {
+            if (!__result || objectId <= 0 || factory == null || __instance.type != BuildingType.Dispenser) return;
+            int id = factory.entityPool[objectId].dispenserId;
+            if (id > 0) Chain.Pack(Store.Get(factory.planetId, id), __instance.parameters);
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(BuildingParameters), nameof(BuildingParameters.ToParamsArray))]
+        static void ToParamsPostfix(ref BuildingParameters __instance, int[] _parameters)
+        {
+            if (__instance.type == BuildingType.Dispenser) Chain.CopyBlock(__instance.parameters, _parameters);
+        }
+
+        // The addon tool reuses one params array per preview and resets only the game's own slots for a plain (uncopied) build.
+        [HarmonyPostfix, HarmonyPatch(typeof(BuildTool_Addon), nameof(BuildTool_Addon.SetDefaultParams))]
+        static void DefaultParamsPostfix(int bpIndex, int[][] ___handBpParams)
+        {
+            if (___handBpParams != null && bpIndex >= 0 && bpIndex < ___handBpParams.Length) Chain.CopyBlock(null, ___handBpParams[bpIndex]);
+        }
+
+        // A Shift-copied distributor: the game's first right click only drops the item and a second one clears the copy; one does both here.
+        static bool CopiedDistributor => BuildingParameters.template.type == BuildingType.Dispenser;
+
+        [HarmonyPrefix, HarmonyPatch(typeof(BuildTool_Addon), nameof(BuildTool_Addon.EscLogic))]
+        static void EscPrefix(BuildTool_Addon __instance, out PlayerAction_Build __state) =>
+            __state = CopiedDistributor && __instance.controller?.cmd.stage == 0 ? __instance.actionBuild : null;
+
+        [HarmonyPostfix, HarmonyPatch(typeof(BuildTool_Addon), nameof(BuildTool_Addon.EscLogic))]
+        static void EscPostfix(BuildTool_Addon __instance, PlayerAction_Build __state)
+        {
+            if (__state != null && __state.active && __instance.player?.inhandItemId == 0) __state.CloseWithoutResetAxes();  // hand emptied: the game took the cancel
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(BuildTool_Addon), nameof(BuildTool_Addon.CheckBuildConditions))]
+        static void CursorPostfix(BuildTool_Addon __instance)
+        {
+            if (CopiedDistributor && __instance.actionBuild?.model != null) __instance.actionBuild.model.cursorText += "\r\nCancel Copy Settings  [Right Click]";
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(BuildingParameters), nameof(BuildingParameters.PasteToFactoryObject))]
+        static void PastePostfix(ref BuildingParameters __instance, int objectId, PlanetFactory factory, bool __result)
+        {
+            if (__result && objectId > 0 && __instance.type == BuildingType.Dispenser) ApplyChain(factory, objectId, __instance.parameters);
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(BuildingParameters), nameof(BuildingParameters.ApplyPrebuildParametersToEntity))]
+        static void BuiltPostfix(int entityId, int[] parameters, PlanetFactory factory) => ApplyChain(factory, entityId, parameters);
+
+        static void ApplyChain(PlanetFactory factory, int entityId, int[] parameters)
+        {
+            if (factory == null || entityId <= 0 || !Chain.Unpack(parameters, out var chain)) return;
+            int id = factory.entityPool[entityId].dispenserId;
+            if (id <= 0) return;
+            Store.Set(factory.planetId, id, chain);
+            factory.transport.RefreshDispenserTraffic(id);
         }
 
         // Hover card: every chain item with its stock in this depot stack, after the game's filter and bot count.

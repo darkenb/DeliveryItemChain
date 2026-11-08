@@ -95,6 +95,7 @@ namespace DeliveryItemChain
             openWhite = rt.Find("white")?.gameObject;
             openTip = go.GetComponent<UIButton>();
             openTip.onClick += _ => Toggle();
+            openTip.onRightClick += _ => ResetChain();  // no X badge like the game slot: this one is half size
             openTip.highlighted = false;  // the source may be locked by "recycle all" when copied
             if (openTip.button != null) openTip.button.interactable = true;
             openTip.tips.itemId = 0;
@@ -124,7 +125,41 @@ namespace DeliveryItemChain
         [HarmonyPostfix, HarmonyPatch(typeof(UIDispenserWindow), "ValueToUI")]
         static void AfterValueToUI(UIDispenserWindow __instance)
         {
-            if (openIcon != null) __instance.storageModeBox.anchoredPosition += new Vector2(SlotShift, 0f);
+            if (openIcon == null) return;
+            __instance.storageModeBox.anchoredPosition += new Vector2(SlotShift, 0f);
+            if (seenVersion != Store.Version) { seenVersion = Store.Version; RefreshOpener(); }  // guess button, load, other edits
+        }
+
+        static int seenVersion = -1;
+
+        // Own item empty while the chain carries items: not an error, so the game's next warning (or none) shows instead.
+        [HarmonyPrefix, HarmonyPatch(typeof(UIDispenserWindow), "SetWarningTipVisible")]
+        static void TipPrefix(UIDispenserWindow __instance, ref int tipId)
+        {
+            var d = Dispenser;
+            if (tipId != 2 || d == null || (Current?.Items.Length ?? 0) == 0) return;
+            if (d.idleCourierCount + d.workCourierCount == 0) { tipId = 3; return; }
+            if (d.holdupItemCount > 0) { tipId = 5; return; }
+            var ps = __instance.powerSystem;
+            int net = ps.consumerPool[d.pcId].networkId;
+            var pn = net > 0 ? ps.netPool[net] : null;
+            tipId = (pn != null ? (float)pn.consumerRatio : 0f) < 0.0001f && d.energy < 100000 ? 4 : 0;
+        }
+
+        // The guess button shows while either slot is empty and the depot has something to fill it with.
+        [HarmonyPostfix, HarmonyPatch(typeof(UIDispenserWindow), "SetWarningTipVisible")]
+        static void TipPostfix(UIDispenserWindow __instance, int tipId)
+        {
+            var d = Dispenser;
+            if (d == null) return;
+            bool show = tipId == 2 || Pairing.CanGuess(d, Current, Tech.Capacity);
+            if (show && tipId == 0)
+            {
+                __instance.warningTipBox.gameObject.SetActive(true);
+                __instance.warningTipText.text = d.filter == 0 ? "Distributor item empty" : "Item chain empty";
+            }
+            __instance.guessFilterButton.gameObject.SetActive(show);
+            __instance.warningTipTextTrans.sizeDelta = new Vector2(show ? 255 : 364, __instance.warningTipTextTrans.sizeDelta.y);
         }
 
         static void RefreshOpener()
@@ -137,13 +172,14 @@ namespace DeliveryItemChain
             if (openWhite != null) openWhite.SetActive(first == null);
             openCount.text = n > 1 ? n.ToString(CultureInfo.InvariantCulture) : "";
             var sb = new StringBuilder();
-            if (n == 0) sb.Append("No chain items. Click to choose more items for this distributor.");
+            if (n == 0) sb.Append("No chain items.");
             for (int i = 0; i < n; i++)
             {
                 if (i > 0) sb.Append('\n');
                 sb.Append(LDB.items.Select(c.Items[i])?.name ?? "#" + c.Items[i]);
                 sb.Append(c.Limits[i] > 0 ? "  max " + c.Limits[i].ToString("N0", CultureInfo.InvariantCulture) : "  unlimited");
             }
+            sb.Append("\n\nMouse Left Click: Open Filter\nMouse Right Click: Reset Filter");
             openTip.tips.tipTitle = "Item chain";
             openTip.tips.tipText = sb.ToString();
         }
@@ -306,6 +342,15 @@ namespace DeliveryItemChain
             Store.Set(f.planetId, host.dispenserId, change(Current ?? new Chain(new int[0], new int[0])));
             f.transport.RefreshDispenserTraffic(0);  // keyId 0 rebuilds pairs without recalling bots already flying
             RefreshCells();
+        }
+
+        static void ResetChain()
+        {
+            var f = Factory;
+            if (f == null || Dispenser == null || Current == null) return;
+            Store.Set(f.planetId, host.dispenserId, null);
+            f.transport.RefreshDispenserTraffic(0);
+            if (win != null && win.activeSelf) RefreshCells(); else RefreshOpener();  // RefreshCells needs the built window
         }
 
         static CellView NewCell()

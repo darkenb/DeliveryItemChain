@@ -9,6 +9,8 @@ Depo üzerindeki lojistik dağıtıcı normalde tek bir ürün taşır. Bu mod o
 3. Ürünler önce soluk (%50) görünür. Birine tıklayınca zincire eklenir: tam görünüme geçer ve altında bir kutu çıkar. Tekrar tıklamak çıkarır.
 4. Ürünün altındaki kutu, bu deponun o üründen botlarla en fazla ne kadar tutacağıdır. Boş = sınırsız (varsayılan). Botlar bunun üzerinde ürün getirmez.
 5. Dünyada dağıtıcının üzerine gelin: bilgi kartı zincirdeki her ürünü depo yığınındaki miktarıyla gösterir.
+6. Yarı boyutlu kutuya sağ tıklamak bütün zinciri temizler.
+7. Bir dağıtıcıyı SHIFT ile kopyalamak zincirini ve limitlerini de kopyalar (ayar yapıştırma ve blueprint de). Tek sağ tık kopyayı iptal eder.
 
 Dağıtıcının kendi ürün kutusu, oyuncu ve depo modları ve bot ayarları eskisi gibi çalışır. Zincir ürünleri aynı modları kullanır: sağlayıcı dağıtıcı hepsini sunar, talep eden hepsini ister. Bir zincir ürünü, o ürünü kendi ürünü olarak ya da kendi zincirinde taşıyan diğer dağıtıcılarla eşleşir.
 

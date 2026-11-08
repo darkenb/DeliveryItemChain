@@ -9,6 +9,8 @@ A logistics distributor sitting on a depot normally moves one item. This mod let
 3. Items start faded (50%). Click one to add it to the chain: it turns full and a box appears under it. Click again to remove it.
 4. The box under an item is the most of that item this depot will hold through bots. Empty means unlimited (the default). Bots do not bring more than that.
 5. Hover the distributor in the world: the hover card lists every chain item with its stock in the depot stack.
+6. Right-click the half-size slot to clear the whole chain.
+7. Shift-copying a distributor copies its chain and limits too (also paste and blueprints). One right click cancels the copy.
 
 The distributor's own item slot, its player and storage modes and the bot settings work as before. The chain items use the same modes: a supply distributor offers all of them, a demand distributor asks for all of them. A chain item matches other distributors whether they have that item as their own item or in their own chain.
 
