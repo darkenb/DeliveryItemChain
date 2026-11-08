@@ -1,0 +1,481 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using BepInEx;
+using crecheng.DSPModSave;
+using HarmonyLib;
+
+namespace DeliveryItemChain
+{
+    // What the player chose for one distributor, plus runtime pairs rebuilt on every RefreshDispenserTraffic of its planet.
+    public sealed class Chain
+    {
+        public readonly int[] Items, Limits;  // Limits[i] == 0: unlimited
+        public Slot[] Slots = new Slot[0];  // one per chain item that is not the distributor's own filter
+        internal int Cursor;                  // 0: the game's own filter pairs, k: Slots[k - 1]
+
+        public Chain(int[] items, int[] limits) { Items = items; Limits = limits; }
+
+        public bool Has(int item) => Array.IndexOf(Items, item) >= 0;
+
+        public int Limit(int item)
+        {
+            int i = Array.IndexOf(Items, item);
+            return i < 0 ? 0 : Limits[i];
+        }
+
+        public Chain Toggle(int item)
+        {
+            int i = Array.IndexOf(Items, item);
+            var items = new List<int>(Items);
+            var limits = new List<int>(Limits);
+            if (i >= 0) { items.RemoveAt(i); limits.RemoveAt(i); }
+            else { items.Add(item); limits.Add(0); }
+            return new Chain(items.ToArray(), limits.ToArray());
+        }
+
+        public Chain Take(int n) => n >= Items.Length ? this : new Chain(Sub(Items, n), Sub(Limits, n));
+
+        static int[] Sub(int[] a, int n) { var r = new int[Math.Max(0, n)]; Array.Copy(a, r, r.Length); return r; }
+
+        // Chain items besides the distributor's own filter: what the chain research stage limits.
+        public int Extra(int filter) => Items.Length - (Has(filter) ? 1 : 0);
+
+        public Chain WithLimit(int item, int limit)
+        {
+            var limits = (int[])Limits.Clone();
+            int i = Array.IndexOf(Items, item);
+            if (i >= 0) limits[i] = Math.Max(0, limit);
+            return new Chain(Items, limits);
+        }
+
+        internal Slot SlotFor(int item)
+        {
+            foreach (var s in Slots) if (s.Item == item) return s;
+            return null;
+        }
+
+        // Keeps each slot's round-robin position across rebuilds.
+        internal void ResetSlots(int filter)
+        {
+            var next = new List<Slot>();
+            foreach (int item in Items)
+            {
+                if (item <= 0 || item == Pairing.Sand || item == filter) continue;
+                var s = SlotFor(item) ?? new Slot { Item = item };
+                s.Count = s.PlayerCount = 0;
+                next.Add(s);
+            }
+            Slots = next.ToArray();
+            if (Cursor > Slots.Length) Cursor = 0;
+        }
+
+        public static int ParseLimit(string text) =>
+            int.TryParse((text ?? "").Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n > 0 ? n : 0;
+    }
+
+    // Same layout as DispenserComponent.pairs: player pairs first, then storage pairs.
+    public sealed class Slot
+    {
+        public int Item, Count, PlayerCount, Process;
+        public SupplyDemandPair[] Pairs = new SupplyDemandPair[8];
+
+        public void Add(int sId, int sIdx, int dId, int dIdx)
+        {
+            for (int i = 0; i < Count; i++)
+                if (Pairs[i].supplyId == sId && Pairs[i].supplyIndex == sIdx && Pairs[i].demandId == dId && Pairs[i].demandIndex == dIdx) return;
+            if (Count == Pairs.Length) Array.Resize(ref Pairs, Count * 2);
+            Pairs[Count] = new SupplyDemandPair { supplyId = sId, supplyIndex = sIdx, demandId = dId, demandIndex = dIdx };
+            Count++;
+            if (sId < 0 || dId < 0) PlayerCount++;
+        }
+    }
+
+    // Copy-on-write map: logic threads read it lock-free, the main thread replaces it on edit, load and removal.
+    public static class Store
+    {
+        static readonly object gate = new object();
+        static volatile Dictionary<long, Chain> map = new Dictionary<long, Chain>();
+
+        public static long Key(int planetId, int dispenserId) => ((long)planetId << 32) | (uint)dispenserId;
+        public static bool Empty => map.Count == 0;
+        public static Dictionary<long, Chain> Snapshot => map;
+
+        public static Chain Get(int planetId, int dispenserId)
+        {
+            var m = map;
+            return m.Count != 0 && m.TryGetValue(Key(planetId, dispenserId), out var c) ? c : null;
+        }
+
+        public static void Set(int planetId, int dispenserId, Chain chain)
+        {
+            lock (gate)
+            {
+                var m = new Dictionary<long, Chain>(map);
+                if (chain == null || chain.Items.Length == 0) m.Remove(Key(planetId, dispenserId));
+                else m[Key(planetId, dispenserId)] = chain;
+                map = m;
+            }
+        }
+
+        public static void Replace(Dictionary<long, Chain> all) { lock (gate) map = all; }
+
+        public static void Export(BinaryWriter w)
+        {
+            var m = map;
+            w.Write(1);
+            w.Write(m.Count);
+            foreach (var kv in m)
+            {
+                w.Write(kv.Key);
+                w.Write(kv.Value.Items.Length);
+                for (int i = 0; i < kv.Value.Items.Length; i++) { w.Write(kv.Value.Items[i]); w.Write(kv.Value.Limits[i]); }
+            }
+        }
+
+        public static Dictionary<long, Chain> Read(BinaryReader r)
+        {
+            int version = r.ReadInt32();
+            if (version != 1) throw new InvalidDataException("Unknown DeliveryItemChain save version " + version);
+            int count = r.ReadInt32();
+            var all = new Dictionary<long, Chain>(count);
+            for (int k = 0; k < count; k++)
+            {
+                long key = r.ReadInt64();
+                int n = r.ReadInt32();
+                var items = new int[n];
+                var limits = new int[n];
+                for (int i = 0; i < n; i++) { items[i] = r.ReadInt32(); limits[i] = r.ReadInt32(); }
+                if (n > 0) all[key] = new Chain(items, limits);
+            }
+            return all;
+        }
+    }
+
+    public static class Pairing
+    {
+        public const int Sand = 1099;  // the game never pairs soil pile
+
+        static bool Carries(DispenserComponent d, Chain c, int item) => item > 0 && (d.filter == item || (c != null && c.Has(item)));
+
+        // Game pairs go to the distributor's own list when the item is its filter, else to the chain item's slot.
+        static void Add(DispenserComponent d, Chain c, int item, int sId, int dId)
+        {
+            if (d.filter == item)
+            {
+                for (int i = 0; i < d.pairCount; i++)
+                    if (d.pairs[i].supplyId == sId && d.pairs[i].demandId == dId && d.pairs[i].supplyIndex == 0 && d.pairs[i].demandIndex == 0) return;
+                d.AddPair(sId, 0, dId, 0);
+            }
+            else c.SlotFor(item)?.Add(sId, 0, dId, 0);
+        }
+
+        // Runs after the game built its single-filter pairs; adds every pair a chain item makes possible.
+        public static void Build(int planetId, DispenserComponent[] pool, int cursor, DeliveryPackage package, bool playerEnabled)
+        {
+            var chains = new Chain[cursor];
+            bool any = false;
+            for (int i = 1; i < cursor; i++)
+            {
+                var d = pool[i];
+                if (d == null || d.id != i) continue;
+                var c = Store.Get(planetId, i);
+                if (c == null) continue;
+                c.ResetSlots(d.filter);
+                chains[i] = c;
+                any = true;
+            }
+            if (!any) return;
+
+            if (playerEnabled && package != null)
+            {
+                var grids = package.grids;
+                for (int j = 0; j < grids.Length; j++)
+                {
+                    int item = grids[j].itemId;
+                    if (item <= 0 || item == Sand || !package.IsGridActive(j)) continue;
+                    for (int i = 1; i < cursor; i++)
+                    {
+                        var slot = chains[i]?.SlotFor(item);
+                        if (slot == null) continue;
+                        var mode = pool[i].playerMode;
+                        if (mode == EPlayerDeliveryMode.Supply || mode == EPlayerDeliveryMode.Both) slot.Add(i, 0, -(j + 1), j);
+                        if (mode == EPlayerDeliveryMode.Recycle || mode == EPlayerDeliveryMode.Both) slot.Add(-(j + 1), j, i, 0);
+                    }
+                }
+            }
+
+            for (int a = 1; a < cursor; a++)
+            {
+                var ca = chains[a];
+                if (ca == null) continue;
+                var da = pool[a];
+                if (da.storageMode == EStorageDeliveryMode.None) continue;
+                for (int b = 1; b < cursor; b++)
+                {
+                    var db = pool[b];
+                    if (b == a || db == null || db.id != b || (chains[b] != null && b < a)) continue;  // two chained ones: done from the lower id
+                    bool aSupplies = da.storageMode == EStorageDeliveryMode.Supply && db.storageMode == EStorageDeliveryMode.Demand;
+                    if (!aSupplies && !(da.storageMode == EStorageDeliveryMode.Demand && db.storageMode == EStorageDeliveryMode.Supply)) continue;
+                    var cb = chains[b];
+                    int s = aSupplies ? a : b, t = aSupplies ? b : a;
+                    for (int k = -1; k < ca.Items.Length; k++)
+                    {
+                        int item = k < 0 ? da.filter : ca.Items[k];
+                        if (item <= 0 || item == Sand || (k >= 0 && item == da.filter) || !Carries(db, cb, item)) continue;
+                        if (da.filter == item && db.filter == item) continue;  // the game already paired these
+                        Add(da, ca, item, s, t);
+                        Add(db, cb, item, s, t);
+                    }
+                }
+            }
+        }
+
+        // Every other item type in the depot stack, top box first, for the chain after the game picked the filter.
+        public static Chain FromStock(DispenserComponent d)
+        {
+            var items = new List<int>();
+            for (var s = d.storage; s != null; s = s.previousStorage)
+                for (int i = 0; i < s.size; i++)
+                {
+                    int item = s.grids[i].itemId;
+                    if (item > 0 && item != Sand && item != d.filter && s.grids[i].count > 0 && !items.Contains(item)) items.Add(item);
+                }
+            return new Chain(items.ToArray(), new int[items.Count]);
+        }
+
+        // With several item kinds the game leaves the filter empty: the first kind becomes the filter, the rest join the chain
+        // (an existing chain keeps its items and limits) up to cap chained items, the researched chain stage.
+        public static int SplitGuess(DispenserComponent d, int cap, Chain existing, out Chain rest)
+        {
+            var stock = FromStock(d).Items;
+            int first = d.filter == 0 && stock.Length > 0 ? stock[0] : 0;
+            int own = first != 0 ? first : d.filter;
+            rest = existing ?? new Chain(new int[0], new int[0]);
+            foreach (int item in stock)
+                if (item != own && !rest.Has(item) && rest.Extra(own) < cap) rest = rest.Toggle(item);
+            return first;
+        }
+
+        public static long Stock(DispenserComponent d, int item)
+        {
+            long n = 0;
+            for (var s = d.storage; s != null; s = s.previousStorage) n += s.GetItemCount(item);
+            return n;
+        }
+
+        // Precalc results count already-ordered items, so the cap is the room left under the limit.
+        public static int Cap(int result, int limit, long stock) =>
+            limit <= 0 ? result : (int)Math.Max(0L, Math.Min(result, limit - stock));
+    }
+
+    // One dispatch window serves one item: the distributor's fields are pointed at that item's pairs and put back right after.
+    public static class Rotation
+    {
+        [ThreadStatic] public static PlanetFactory factory;
+        [ThreadStatic] static Slot slot;
+        [ThreadStatic] static int filter, pairCount, playerPairCount, pairProcess;
+        [ThreadStatic] static SupplyDemandPair[] pairs;
+        [ThreadStatic] static int gene;
+        [ThreadStatic] static bool geneMoved;
+
+        // The game launches at most one bot per dispenser every third tick (when time % 3 == gene). A chain shares that
+        // window between its items, so chained distributors get a window every tick; bot count and energy stay the limits.
+        public static void OpenWindow(DispenserComponent d, int phase)
+        {
+            if (d.gene == phase) return;
+            gene = d.gene;
+            geneMoved = true;
+            d.gene = phase;
+        }
+
+        public static bool Swapped => slot != null;
+
+        // Picks the next item with pairs; true when the distributor now runs a chain item.
+        public static bool Enter(DispenserComponent d, Chain c)
+        {
+            int n = c.Slots.Length + 1;
+            for (int step = 1; step <= n; step++)
+            {
+                int k = (c.Cursor + step) % n;
+                if (k == 0 ? d.filter == 0 || d.pairCount == 0 : c.Slots[k - 1].Count == 0) continue;
+                c.Cursor = k;
+                if (k == 0) return false;
+                var s = c.Slots[k - 1];
+                slot = s;
+                filter = d.filter; pairs = d.pairs; pairCount = d.pairCount; playerPairCount = d.playerPairCount; pairProcess = d.pairProcess;
+                d.filter = s.Item; d.pairs = s.Pairs; d.pairCount = s.Count; d.playerPairCount = s.PlayerCount; d.pairProcess = s.Process;
+                return true;
+            }
+            return false;
+        }
+
+        public static void Leave(DispenserComponent d)
+        {
+            if (geneMoved) { d.gene = gene; geneMoved = false; }
+            if (slot == null) return;
+            slot.Process = d.pairProcess;
+            d.filter = filter; d.pairs = pairs; d.pairCount = pairCount; d.playerPairCount = playerPairCount; d.pairProcess = pairProcess;
+            slot = null;
+            pairs = null;
+        }
+
+        internal static Chain ChainOf(DispenserComponent d)
+        {
+            var f = factory;
+            if (f == null || Store.Empty) return null;
+            var pool = f.transport?.dispenserPool;
+            if (pool == null || d.id <= 0 || d.id >= pool.Length || pool[d.id] != d) return null;  // stale thread factory
+            return Store.Get(f.planetId, d.id);
+        }
+    }
+
+    [BepInPlugin(Guid, "BUG_DeliveryItemChain", "1.0.0")]
+    [BepInDependency("crecheng.DSPModSave")]
+    [BepInDependency("Appun.DSP.plugin.MultiDistributor", BepInDependency.DependencyFlags.SoftDependency)]  // loaded first when present, for the hook
+    public class Plugin : BaseUnityPlugin, IModCanSave
+    {
+        public const string Guid = "bug.dsp.deliveryitemchain";
+        static bool refreshPending;
+
+        void Awake()
+        {
+            var harmony = new Harmony(Guid);
+            harmony.PatchAll(typeof(Patches));
+            harmony.PatchAll(typeof(ChainUI));
+            Tech.Log = Logger;
+            harmony.PatchAll(typeof(Tech));
+            Patches.HookMultiDistributor(harmony, Logger);
+        }
+
+        static GameData energyFor;
+
+        void Update()
+        {
+            if (!GameMain.isRunning || GameMain.data == null) return;
+            if (Tech.Dirty || energyFor != GameMain.data)  // after research and on every loaded or new game
+            {
+                Tech.Dirty = false;
+                energyFor = GameMain.data;
+                Tech.ApplyEnergy();
+            }
+            if (!refreshPending) return;
+            refreshPending = false;
+            RefreshAll();
+        }
+
+        public static void RefreshAll()
+        {
+            var data = GameMain.data;
+            for (int i = 0; i < data.factoryCount; i++) data.factories[i]?.transport?.RefreshDispenserTraffic(0);
+        }
+
+        public void Export(BinaryWriter w) => Store.Export(w);
+
+        public void Import(BinaryReader r)
+        {
+            Store.Replace(Store.Read(r));
+            refreshPending = true;  // pairs are built on the main thread once the game runs
+        }
+
+        public void IntoOtherSave() => Store.Replace(new Dictionary<long, Chain>());
+    }
+
+    public static class Patches
+    {
+        [HarmonyPrefix, HarmonyPatch(typeof(DispenserComponent), nameof(DispenserComponent.InternalTick))]
+        static void TickPrefix(DispenserComponent __instance, PlanetFactory factory, long time)
+        {
+            Rotation.factory = factory;
+            if (Store.Empty) return;
+            var c = Store.Get(factory.planetId, __instance.id);
+            if (c == null) return;
+            int phase = (int)(time % 3);
+            if (phase < 0) phase += 3;
+            Rotation.OpenWindow(__instance, phase);
+            if (c.Slots.Length > 0) Rotation.Enter(__instance, c);
+        }
+
+        [HarmonyFinalizer, HarmonyPatch(typeof(DispenserComponent), nameof(DispenserComponent.InternalTick))]
+        static Exception TickFinalizer(DispenserComponent __instance, Exception __exception)
+        {
+            Rotation.Leave(__instance);
+            return __exception;
+        }
+
+        // The game's guess stays the first choice; the mod chains the rest of what the depot holds. An existing chain only gains items.
+        [HarmonyPrefix, HarmonyPatch(typeof(DispenserComponent), nameof(DispenserComponent.GuessFilter))]
+        static void GuessPrefix(DispenserComponent __instance, out int __state) => __state = __instance.filter;
+
+        [HarmonyPostfix, HarmonyPatch(typeof(DispenserComponent), nameof(DispenserComponent.GuessFilter))]
+        static void GuessPostfix(DispenserComponent __instance, PlanetFactory factory, int __state)
+        {
+            if (__state != 0 || __instance.filter < 0 || __instance.storage == null || factory == null) return;
+            var existing = Store.Get(factory.planetId, __instance.id);
+            int filter = Pairing.SplitGuess(__instance, Tech.Capacity, existing, out var chain);
+            bool grew = chain != existing && chain.Items.Length > 0;
+            if (grew) Store.Set(factory.planetId, __instance.id, chain);
+            if (filter > 0) factory.transport.SetDispenserFilter(__instance.id, filter);  // rebuilds pairs too
+            else if (grew) factory.transport.RefreshDispenserTraffic(0);
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(DispenserComponent), nameof(DispenserComponent.OnRematchPairs))]
+        static void RematchPrefix(PlanetFactory factory) => Rotation.factory = factory;
+
+        [HarmonyPostfix, HarmonyPatch(typeof(DispenserComponent), nameof(DispenserComponent.InsertIntoStoragePrecalc))]
+        public static void LimitPostfix(DispenserComponent __instance, int itemId, ref int __result)
+        {
+            if (__result <= 0) return;
+            int limit = Rotation.ChainOf(__instance)?.Limit(itemId) ?? 0;
+            if (limit > 0) __result = Pairing.Cap(__result, limit, Pairing.Stock(__instance, itemId));
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(PlanetTransport), nameof(PlanetTransport.RefreshDispenserTraffic))]
+        static void RefreshPostfix(PlanetTransport __instance)
+        {
+            if (Store.Empty || __instance.factory == null) return;
+            Pairing.Build(__instance.factory.planetId, __instance.dispenserPool, __instance.dispenserCursor, __instance.playerDeliveryPackage, __instance.playerDeliveryEnabled);
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(PlanetTransport), nameof(PlanetTransport.RemoveDispenserComponent))]
+        static void RemovePostfix(PlanetTransport __instance, int id)
+        {
+            if (!Store.Empty && __instance.factory != null && Store.Get(__instance.factory.planetId, id) != null) Store.Set(__instance.factory.planetId, id, null);
+        }
+
+        // Hover card: every chain item with its stock in this depot stack, after the game's filter and bot count.
+        [HarmonyPostfix, HarmonyPatch(typeof(EntityBriefInfo), nameof(EntityBriefInfo.SetBriefInfo), typeof(PlanetFactory), typeof(int))]
+        static void BriefPostfix(EntityBriefInfo __instance, PlanetFactory _factory, int _entityId)
+        {
+            if (Store.Empty || _factory == null || _entityId <= 0) return;
+            int id = _factory.entityPool[_entityId].dispenserId;
+            var c = id > 0 ? Store.Get(_factory.planetId, id) : null;
+            var d = c == null ? null : _factory.transport.dispenserPool[id];
+            if (d == null || d.storage == null) return;
+            foreach (int item in c.Items)
+                if (item != d.filter && item != 5003) __instance.resource.items[item] = (int)Math.Min(int.MaxValue, Pairing.Stock(d, item));
+        }
+
+        // Soft hook into DSPMultiDistributor: its rematch check would recall bots on chain pairs it cannot see.
+        public static void HookMultiDistributor(Harmony harmony, BepInEx.Logging.ManualLogSource log)
+        {
+            var type = AccessTools.TypeByName("DSPMultiDistributor.Main");
+            var target = type == null ? null : AccessTools.Method(type, "FiltersMatch");
+            if (target == null) return;
+            harmony.Patch(target, postfix: new HarmonyMethod(typeof(Patches), nameof(FiltersMatchPostfix)));
+            log.LogInfo("DSPMultiDistributor found: chain items count as matching filters");
+        }
+
+        public static void FiltersMatchPostfix(DispenserComponent left, DispenserComponent right, ref bool __result)
+        {
+            if (__result || Store.Empty) return;
+            var cl = Rotation.ChainOf(left);
+            var cr = Rotation.ChainOf(right);
+            if (cl == null && cr == null) return;
+            foreach (int item in cl?.Items ?? new[] { left.filter })
+                if (item > 0 && (right.filter == item || (cr != null && cr.Has(item)))) { __result = true; return; }
+            if (cl != null && left.filter > 0 && cr != null && cr.Has(left.filter)) __result = true;
+        }
+    }
+}
