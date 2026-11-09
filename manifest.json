@@ -1,6 +1,6 @@
 {
     "name": "BUG_DeliveryItemChain",
-    "version_number": "1.0.1",
+    "version_number": "1.0.2",
     "website_url": "https://github.com/darkenb/DeliveryItemChain",
     "description": "Logistics distributors on depots carry a chain of several items with optional stock limits, picked from a replicator-style grid. Adds upgrades for chain size, charge power and energy storage.",
     "dependencies": [

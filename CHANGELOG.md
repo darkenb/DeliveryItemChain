@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2
+
+- A pasted or blueprint chain keeps only items unlocked in this save and no more chained items than the current research allows.
+- README: copy/paste and blueprints carry the chain (the old note said they did not); what happens without DSPMultiDistributor.
+
 ## 1.0.1
 
 - Shift-copying a distributor, pasting its settings, or saving it in a blueprint now carries the item chain and per-item limits to the new or pasted distributor, not only the game's own item. A distributor placed afterwards without copying starts with an empty chain.

@@ -306,6 +306,23 @@ namespace DeliveryItemChain
             return false;
         }
 
+        // Pasted chains: unlocked items only, at most cap besides the distributor's own item; limits stay with their items.
+        public static Chain Unlocked(Chain c, int filter, int cap, Func<int, bool> unlocked)
+        {
+            var items = new List<int>();
+            var limits = new List<int>();
+            int extra = 0;
+            for (int i = 0; i < c.Items.Length; i++)
+            {
+                int item = c.Items[i];
+                if (item <= 0 || item == Sand || items.Contains(item) || !unlocked(item)) continue;
+                if (item != filter && extra++ >= cap) continue;
+                items.Add(item);
+                limits.Add(c.Limits[i]);
+            }
+            return new Chain(items.ToArray(), limits.ToArray());
+        }
+
         public static long Stock(DispenserComponent d, int item)
         {
             long n = 0;
@@ -379,7 +396,7 @@ namespace DeliveryItemChain
         }
     }
 
-    [BepInPlugin(Guid, "BUG_DeliveryItemChain", "1.0.1")]
+    [BepInPlugin(Guid, "BUG_DeliveryItemChain", "1.0.2")]
     [BepInDependency("crecheng.DSPModSave")]
     [BepInDependency("Appun.DSP.plugin.MultiDistributor", BepInDependency.DependencyFlags.SoftDependency)]  // loaded first when present, for the hook
     public class Plugin : BaseUnityPlugin, IModCanSave
@@ -567,6 +584,9 @@ namespace DeliveryItemChain
             if (factory == null || entityId <= 0 || !Chain.Unpack(parameters, out var chain)) return;
             int id = factory.entityPool[entityId].dispenserId;
             if (id <= 0) return;
+            // A copied or blueprint chain may come from more research or another save: keep only what this save allows.
+            var d = factory.transport.dispenserPool[id];
+            chain = Pairing.Unlocked(chain, d?.filter ?? 0, Tech.Capacity, item => GameMain.history?.ItemUnlocked(item) ?? true);
             Store.Set(factory.planetId, id, chain);
             factory.transport.RefreshDispenserTraffic(id);
         }

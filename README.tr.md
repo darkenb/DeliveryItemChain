@@ -39,10 +39,10 @@ Sınır, dağıtıcının altındaki bütün depo yığınındaki ürünü sayar
 ## Uyumluluk
 
 - Kayıt: zincirler oyun kaydına değil, DSPModSave ile mod kayıt dosyasına yazılır. Mod kaldırılırsa oyun kaydı bozulmaz; dağıtıcılar kendi tek ürünlerine döner.
-- DSPMultiDistributor: birlikte çalışır. Onun yeniden eşleştirme kontrolü zincir ürünlerini de kabul eder; eşler yenilenince zincir seferindeki botlar geri çağrılmaz.
+- DSPMultiDistributor: birlikte çalışır ve önerilir. Onun yeniden eşleştirme kontrolü zincir ürünlerini de kabul eder; eşler yenilenince zincir seferindeki botlar geri çağrılmaz. O olmadan, eş bir dağıtıcı kurulduğunda, söküldüğünde ya da ayarı değiştiğinde oyun zincir botunu eve geri gönderir (ürün kaybolmaz, sefer boşa gider).
 - GenesisBook, LogisticsBotsTweaks, Multifunction, UXAssist, ErrorAnalyzer: kontrol edildi, çakışma yok (yalnızca bot hızı, kapasitesi, enerji ya da bilgi kartı metnine dokunuyorlar).
 - Yükseltme teknolojileri 9311-9336 kimliklerini kullanır. Başka bir mod bunlardan birini kullanıyorsa o hat atlanır ve log'a yazılır.
 - Mod kaldırılırsa: yükseltme araştırmaları oyun tarafından düşürülür; dağıtıcılar kayıttaki büyük enerji depolarını yeniden kurulana kadar korur.
 - Eski sürümde kurulan zincirler mevcut araştırmanın izin verdiğinden fazla ürün içerebilir; çalışmaya devam ederler, sınırın altına inene kadar yalnızca ürün çıkarabilirsiniz.
 - Nebula çok oyunculuda senkronize edilmez.
-- Bina ayarı kopyala / yapıştır ve planlar yalnızca oyunun kendi ürününü taşır, zinciri taşımaz.
+- Bina ayarı kopyala / yapıştır ve planlar zinciri ve limitleri de taşır. Yapıştırılan zincir yalnızca bu kayıtta açılmış ürünleri ve mevcut araştırmanın izin verdiği kadar zincir ürününü tutar.

@@ -39,13 +39,13 @@ The limit counts the item in the whole depot stack under the distributor. Items 
 ## Compatibility
 
 - Saves: chains are stored by DSPModSave in the mod save file, not in the game save. Removing the mod leaves the game save untouched; distributors fall back to their own single item.
-- DSPMultiDistributor: works side by side. Its rematch check also accepts chain items, so bots on chain trips are not recalled when it refreshes pairs.
+- DSPMultiDistributor: works side by side and is recommended. Its rematch check also accepts chain items, so bots on chain trips are not recalled when pairs are refreshed. Without it the game sends a chain bot back home (items kept, trip wasted) whenever a partner distributor is built, removed or has its settings changed.
 - GenesisBook, LogisticsBotsTweaks, Multifunction, UXAssist, ErrorAnalyzer: checked, no overlap (they change bot speed, capacity, energy, or hover text only).
 - Upgrade techs use ids 9311-9336. If another mod already uses one of them, that line is skipped and the log says so.
 - Removing the mod: research of the upgrade techs is dropped by the game; distributors keep the larger energy storage they had in the save until rebuilt.
 - Chains set with an older version may hold more items than the current research allows; they keep working, you can only remove items until under the limit.
 - Not synced in Nebula multiplayer.
-- Copy / paste of building settings and blueprints carry only the game's own item, not the chain.
+- Copy / paste of building settings and blueprints carry the chain and limits. A pasted chain keeps only items unlocked in this save and only as many chained items as the current research allows.
 
 ## Building from source
 
