@@ -234,15 +234,24 @@ namespace DeliveryItemChain
             foreach (var p in LDB.items.dataArray)
             {
                 if (p == null || p.GridIndex < 1101 || p.ID == Pairing.Sand || !history.ItemUnlocked(p.ID)) continue;
-                int type = p.GridIndex / 1000, row = p.GridIndex % 1000 / 100 - 1, col = p.GridIndex % 100 - 1;
-                if (row < 0 || col < 0 || row >= MaxRows || col >= MaxCols) continue;
+                int type = p.GridIndex / 1000;
                 if (!pages.TryGetValue(type, out var list)) pages[type] = list = new List<ItemProto>();
                 list.Add(p);
-                rows = Math.Max(rows, row + 1);
-                cols = Math.Max(cols, col + 1);
+                if (!Fits(p.GridIndex)) continue;
+                rows = Math.Max(rows, p.GridIndex % 1000 / 100);
+                cols = Math.Max(cols, p.GridIndex % 100);
             }
+            // Items a mod placed outside the grid take free cells of their page; rows are added until every page has room.
+            foreach (var all in pages.Values) while (rows * cols < all.Count && rows < MaxRows) rows++;
             if (!pages.ContainsKey(page)) page = 0;
             if (page == 0) foreach (int k in pages.Keys) if (page == 0 || k < page) page = k;
+        }
+
+        // Inside the window's grid; the rest would leave the screen at their own place.
+        public static bool Fits(int gridIndex)
+        {
+            int row = gridIndex % 1000 / 100 - 1, col = gridIndex % 100 - 1;
+            return row >= 0 && col >= 0 && row < MaxRows && col < MaxCols;
         }
 
         static void Layout()
@@ -290,15 +299,20 @@ namespace DeliveryItemChain
                 v.go.SetActive(false);
                 ((RectTransform)v.go.transform).anchoredPosition = new Vector2(Left + i % cols * Cell, -GridTop - i / cols * CellH);
             }
+            int free = 0;
             if (pages.TryGetValue(page, out var items))
-                foreach (var p in items)
-                {
-                    var v = cells[(p.GridIndex % 1000 / 100 - 1) * cols + p.GridIndex % 100 - 1];
-                    v.proto = p;
-                    v.go.SetActive(true);
-                    v.icon.sprite = p.iconSprite;
-                    v.button.tips.itemId = p.ID;
-                }
+                foreach (bool fits in new[] { true, false })  // grid items first, then the ones outside it into free cells
+                    foreach (var p in items)
+                    {
+                        if (Fits(p.GridIndex) != fits) continue;
+                        if (!fits) while (free < rows * cols && cells[free].proto != null) free++;
+                        if (!fits && free >= rows * cols) break;
+                        var v = cells[fits ? (p.GridIndex % 1000 / 100 - 1) * cols + p.GridIndex % 100 - 1 : free];
+                        v.proto = p;
+                        v.go.SetActive(true);
+                        v.icon.sprite = p.iconSprite;
+                        v.button.tips.itemId = p.ID;
+                    }
             RefreshCells();
         }
 

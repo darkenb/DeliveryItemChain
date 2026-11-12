@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.3
+
+- Items another mod places outside the window's 12 x 17 grid are no longer missing from the item chain window: they take free cells of their page.
+
 ## 1.0.2
 
 - A pasted or blueprint chain keeps only items unlocked in this save and no more chained items than the current research allows.

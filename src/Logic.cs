@@ -396,7 +396,7 @@ namespace DeliveryItemChain
         }
     }
 
-    [BepInPlugin(Guid, "BUG_DeliveryItemChain", "1.0.2")]
+    [BepInPlugin(Guid, "BUG_DeliveryItemChain", "1.0.3")]
     [BepInDependency("crecheng.DSPModSave")]
     [BepInDependency("Appun.DSP.plugin.MultiDistributor", BepInDependency.DependencyFlags.SoftDependency)]  // loaded first when present, for the hook
     public class Plugin : BaseUnityPlugin, IModCanSave
