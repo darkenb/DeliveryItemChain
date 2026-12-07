@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.5
+
+- Made `Pairing.Build` truly copy-on-write: fresh `Slot` instances are populated off-thread and published atomically via `volatile Slot[] Slots` while preserving `Process` round-robin indices; `Rotation.Enter` snapshots `c.Slots` into a local once per tick.
+- Fixed `Rotation.Enter` starving `DSPMultiDistributor` pairs when `d.filter == 0 && d.pairCount > 0`.
+- Included `DispenserComponent.holdupPackage` returned items inside `Pairing.Stock` for stock limit capping (note: in-flight `storageOrdered` / `playerOrdered` are already subtracted by the game's callers after `InsertIntoStoragePrecalc`).
+- Gated `CopiedDistributor` right-click cancel & cursor hint to when actively placing a distributor (`2107` / `isDispenser`), so Spray Coaters, Monitors and Pilers are unaffected.
+- Made `Pairing.CanGuess` allocation-free (no per-frame `FromStock` list/array churn), replaced misleading `"Item chain empty"` with `"Unchained items in depot"` when a chain is non-empty, committed active limit `InputField` edits before switching tabs, and cleared `forcedTip` in `AfterValueToUI`.
+- Silenced `HookMultiDistributor` HarmonyX warning when `DSPMultiDistributor` is absent, added `OnDestroy()` cleanup + `GameData` ref reset when unloaded, added `AssemblyVersion`/`AssemblyFileVersion` (`1.0.5.0`), and fixed `build-check-install.py`'s stale `1.0.3` version string.
+
+## 1.0.4
+
+- Opening a distributor in the Control Panel no longer cuts its charge power back to the game's original maximum. The panel's charge slider now goes up to the researched maximum, as the distributor window does.
+- The Control Panel's distributor view has the item chain slot too, next to the distributor's own item: click opens the chain window, right click resets the chain. A distributor whose own item is empty but whose chain has items no longer shows "item filter not set" there.
+- The distributor window grows to fit the "Item chain empty" / "Distributor item empty" warning, so the warning no longer covers the courier slot.
+
 ## 1.0.3
 
 - Items another mod places outside the window's 12 x 17 grid are no longer missing from the item chain window: they take free cells of their page.

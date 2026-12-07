@@ -2,9 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using BepInEx;
 using crecheng.DSPModSave;
 using HarmonyLib;
+
+[assembly: AssemblyVersion("1.0.5.0")]
+[assembly: AssemblyFileVersion("1.0.5.0")]
+[assembly: AssemblyInformationalVersion("1.0.5")]
 
 namespace DeliveryItemChain
 {
@@ -12,7 +17,7 @@ namespace DeliveryItemChain
     public sealed class Chain
     {
         public readonly int[] Items, Limits;  // Limits[i] == 0: unlimited
-        public Slot[] Slots = new Slot[0];  // one per chain item that is not the distributor's own filter
+        public volatile Slot[] Slots = new Slot[0];  // one per chain item that is not the distributor's own filter (swapped atomically by Pairing.Build)
         internal int Cursor;                  // 0: the game's own filter pairs, k: Slots[k - 1]
 
         public Chain(int[] items, int[] limits) { Items = items; Limits = limits; }
@@ -50,25 +55,25 @@ namespace DeliveryItemChain
             return new Chain(Items, limits);
         }
 
-        internal Slot SlotFor(int item)
+        internal static Slot FindSlot(Slot[] slots, int item)
         {
-            foreach (var s in Slots) if (s.Item == item) return s;
+            if (slots == null) return null;
+            foreach (var s in slots) if (s.Item == item) return s;
             return null;
         }
 
-        // Keeps each slot's round-robin position across rebuilds.
-        internal void ResetSlots(int filter)
+        // Builds fresh Slot instances preserving each item's round-robin position so logic threads never observe in-place mutation.
+        internal Slot[] NewSlots(int filter)
         {
+            var prev = Slots;
             var next = new List<Slot>();
             foreach (int item in Items)
             {
                 if (item <= 0 || item == Pairing.Sand || item == filter) continue;
-                var s = SlotFor(item) ?? new Slot { Item = item };
-                s.Count = s.PlayerCount = 0;
-                next.Add(s);
+                var old = FindSlot(prev, item);
+                next.Add(new Slot { Item = item, Process = old != null ? old.Process : 0 });
             }
-            Slots = next.ToArray();
-            if (Cursor > Slots.Length) Cursor = 0;
+            return next.ToArray();
         }
 
         // Copy/paste: the chain rides in the unused tail of the game's 128-int distributor parameters (the game uses 0-3).
@@ -195,8 +200,8 @@ namespace DeliveryItemChain
 
         static bool Carries(DispenserComponent d, Chain c, int item) => item > 0 && (d.filter == item || (c != null && c.Has(item)));
 
-        // Game pairs go to the distributor's own list when the item is its filter, else to the chain item's slot.
-        static void Add(DispenserComponent d, Chain c, int item, int sId, int dId)
+        // Game pairs go to the distributor's own list when the item is its filter, else to the staged chain slot array.
+        static void Add(DispenserComponent d, Slot[] slots, int item, int sId, int dId)
         {
             if (d.filter == item)
             {
@@ -204,13 +209,14 @@ namespace DeliveryItemChain
                     if (d.pairs[i].supplyId == sId && d.pairs[i].demandId == dId && d.pairs[i].supplyIndex == 0 && d.pairs[i].demandIndex == 0) return;
                 d.AddPair(sId, 0, dId, 0);
             }
-            else c.SlotFor(item)?.Add(sId, 0, dId, 0);
+            else Chain.FindSlot(slots, item)?.Add(sId, 0, dId, 0);
         }
 
-        // Runs after the game built its single-filter pairs; adds every pair a chain item makes possible.
+        // Runs after the game built its single-filter pairs; builds fresh slot arrays off-thread-visible state and publishes atomically.
         public static void Build(int planetId, DispenserComponent[] pool, int cursor, DeliveryPackage package, bool playerEnabled)
         {
             var chains = new Chain[cursor];
+            var staged = new Slot[cursor][];
             bool any = false;
             for (int i = 1; i < cursor; i++)
             {
@@ -218,8 +224,8 @@ namespace DeliveryItemChain
                 if (d == null || d.id != i) continue;
                 var c = Store.Get(planetId, i);
                 if (c == null) continue;
-                c.ResetSlots(d.filter);
                 chains[i] = c;
+                staged[i] = c.NewSlots(d.filter);
                 any = true;
             }
             if (!any) return;
@@ -233,7 +239,7 @@ namespace DeliveryItemChain
                     if (item <= 0 || item == Sand || !package.IsGridActive(j)) continue;
                     for (int i = 1; i < cursor; i++)
                     {
-                        var slot = chains[i]?.SlotFor(item);
+                        var slot = Chain.FindSlot(staged[i], item);
                         if (slot == null) continue;
                         var mode = pool[i].playerMode;
                         if (mode == EPlayerDeliveryMode.Supply || mode == EPlayerDeliveryMode.Both) slot.Add(i, 0, -(j + 1), j);
@@ -261,10 +267,17 @@ namespace DeliveryItemChain
                         int item = k < 0 ? da.filter : ca.Items[k];
                         if (item <= 0 || item == Sand || (k >= 0 && item == da.filter) || !Carries(db, cb, item)) continue;
                         if (da.filter == item && db.filter == item) continue;  // the game already paired these
-                        Add(da, ca, item, s, t);
-                        Add(db, cb, item, s, t);
+                        Add(da, staged[a], item, s, t);
+                        Add(db, staged[b], item, s, t);
                     }
                 }
+            }
+
+            for (int i = 1; i < cursor; i++)
+            {
+                if (chains[i] == null) continue;
+                chains[i].Slots = staged[i];
+                if (chains[i].Cursor > staged[i].Length) chains[i].Cursor = 0;
             }
         }
 
@@ -297,12 +310,19 @@ namespace DeliveryItemChain
             return first;
         }
 
-        // True when guessing would add something: a depot item the chain lacks, for an empty own item or a chain with room.
+        // True when guessing would add something: a depot item the chain lacks, for an empty own item or a chain with room (allocation-free).
         public static bool CanGuess(DispenserComponent d, Chain c, int cap)
         {
-            if (d.filter < 0 || d.storage == null) return false;
-            foreach (int item in FromStock(d).Items)
-                if (c == null || !c.Has(item)) return d.filter == 0 || (c?.Extra(d.filter) ?? 0) < cap;
+            if (d == null || d.filter < 0 || d.storage == null) return false;
+            bool canAdd = d.filter == 0 || (c?.Extra(d.filter) ?? 0) < cap;
+            if (!canAdd) return false;
+            for (var s = d.storage; s != null; s = s.previousStorage)
+                if (s.grids != null)
+                    for (int i = 0; i < s.size && i < s.grids.Length; i++)
+                    {
+                        int item = s.grids[i].itemId;
+                        if (item > 0 && item != Sand && item != d.filter && s.grids[i].count > 0 && (c == null || !c.Has(item))) return true;
+                    }
             return false;
         }
 
@@ -327,6 +347,12 @@ namespace DeliveryItemChain
         {
             long n = 0;
             for (var s = d.storage; s != null; s = s.previousStorage) n += s.GetItemCount(item);
+            // Include returned items currently held in the dispenser buffer waiting to enter the depot.
+            if (d.holdupPackage != null && d.holdupItemCount > 0)
+            {
+                int limit = Math.Min(d.holdupItemCount, d.holdupPackage.Length);
+                for (int i = 0; i < limit; i++) if (d.holdupPackage[i].itemId == item) n += d.holdupPackage[i].count;
+            }
             return n;
         }
 
@@ -358,16 +384,18 @@ namespace DeliveryItemChain
         public static bool Swapped => slot != null;
 
         // Picks the next item with pairs; true when the distributor now runs a chain item.
+        // Snapshots c.Slots once into a local for lock-free safety, and honors k == 0 whenever d.pairCount > 0 (incl. DSPMultiDistributor with filter == 0).
         public static bool Enter(DispenserComponent d, Chain c)
         {
-            int n = c.Slots.Length + 1;
+            var slots = c.Slots;
+            int n = slots.Length + 1;
             for (int step = 1; step <= n; step++)
             {
                 int k = (c.Cursor + step) % n;
-                if (k == 0 ? d.filter == 0 || d.pairCount == 0 : c.Slots[k - 1].Count == 0) continue;
+                if (k == 0 ? d.pairCount == 0 : slots[k - 1].Count == 0) continue;
                 c.Cursor = k;
                 if (k == 0) return false;
-                var s = c.Slots[k - 1];
+                var s = slots[k - 1];
                 slot = s;
                 filter = d.filter; pairs = d.pairs; pairCount = d.pairCount; playerPairCount = d.playerPairCount; pairProcess = d.pairProcess;
                 d.filter = s.Item; d.pairs = s.Pairs; d.pairCount = s.Count; d.playerPairCount = s.PlayerCount; d.pairProcess = s.Process;
@@ -396,17 +424,18 @@ namespace DeliveryItemChain
         }
     }
 
-    [BepInPlugin(Guid, "BUG_DeliveryItemChain", "1.0.3")]
+    [BepInPlugin(Guid, "BUG_DeliveryItemChain", "1.0.5")]
     [BepInDependency("crecheng.DSPModSave")]
     [BepInDependency("Appun.DSP.plugin.MultiDistributor", BepInDependency.DependencyFlags.SoftDependency)]  // loaded first when present, for the hook
     public class Plugin : BaseUnityPlugin, IModCanSave
     {
         public const string Guid = "bug.dsp.deliveryitemchain";
         static bool refreshPending;
+        Harmony harmony;
 
         void Awake()
         {
-            var harmony = new Harmony(Guid);
+            harmony = new Harmony(Guid);
             harmony.PatchAll(typeof(Patches));
             harmony.PatchAll(typeof(ChainUI));
             Tech.Log = Logger;
@@ -414,11 +443,18 @@ namespace DeliveryItemChain
             Patches.HookMultiDistributor(harmony, Logger);
         }
 
+        void OnDestroy()
+        {
+            harmony?.UnpatchSelf();
+            harmony = null;
+            energyFor = null;
+        }
+
         static GameData energyFor;
 
         void Update()
         {
-            if (!GameMain.isRunning || GameMain.data == null) return;
+            if (!GameMain.isRunning || GameMain.data == null) { energyFor = null; return; }
             if (Tech.Dirty || energyFor != GameMain.data)  // after research and on every loaded or new game
             {
                 Tech.Dirty = false;
@@ -551,12 +587,14 @@ namespace DeliveryItemChain
             if (___handBpParams != null && bpIndex >= 0 && bpIndex < ___handBpParams.Length) Chain.CopyBlock(null, ___handBpParams[bpIndex]);
         }
 
-        // A Shift-copied distributor: the game's first right click only drops the item and a second one clears the copy; one does both here.
-        static bool CopiedDistributor => BuildingParameters.template.type == BuildingType.Dispenser;
+        // A Shift-copied distributor: only when actively holding/placing a distributor (not Spray Coater, Monitor, or Piler).
+        static bool CopiedDistributor(BuildTool_Addon tool) =>
+            BuildingParameters.template.type == BuildingType.Dispenser
+            && tool != null && (tool.handItem?.ID == 2107 || (tool.handPrefabDesc != null && tool.handPrefabDesc.isDispenser));
 
         [HarmonyPrefix, HarmonyPatch(typeof(BuildTool_Addon), nameof(BuildTool_Addon.EscLogic))]
         static void EscPrefix(BuildTool_Addon __instance, out PlayerAction_Build __state) =>
-            __state = CopiedDistributor && __instance.controller?.cmd.stage == 0 ? __instance.actionBuild : null;
+            __state = CopiedDistributor(__instance) && __instance.controller?.cmd.stage == 0 ? __instance.actionBuild : null;
 
         [HarmonyPostfix, HarmonyPatch(typeof(BuildTool_Addon), nameof(BuildTool_Addon.EscLogic))]
         static void EscPostfix(BuildTool_Addon __instance, PlayerAction_Build __state)
@@ -567,7 +605,7 @@ namespace DeliveryItemChain
         [HarmonyPostfix, HarmonyPatch(typeof(BuildTool_Addon), nameof(BuildTool_Addon.CheckBuildConditions))]
         static void CursorPostfix(BuildTool_Addon __instance)
         {
-            if (CopiedDistributor && __instance.actionBuild?.model != null) __instance.actionBuild.model.cursorText += "\r\nCancel Copy Settings  [Right Click]";
+            if (CopiedDistributor(__instance) && __instance.actionBuild?.model != null) __instance.actionBuild.model.cursorText += "\r\nCancel Copy Settings  [Right Click]";
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(BuildingParameters), nameof(BuildingParameters.PasteToFactoryObject))]
@@ -607,8 +645,13 @@ namespace DeliveryItemChain
         // Soft hook into DSPMultiDistributor: its rematch check would recall bots on chain pairs it cannot see.
         public static void HookMultiDistributor(Harmony harmony, BepInEx.Logging.ManualLogSource log)
         {
-            var type = AccessTools.TypeByName("DSPMultiDistributor.Main");
-            var target = type == null ? null : AccessTools.Method(type, "FiltersMatch");
+            Type type = null;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                type = asm.GetType("DSPMultiDistributor.Main", false);
+                if (type != null) break;
+            }
+            var target = type == null ? null : type.GetMethod("FiltersMatch", AccessTools.all);
             if (target == null) return;
             harmony.Patch(target, postfix: new HarmonyMethod(typeof(Patches), nameof(FiltersMatchPostfix)));
             log.LogInfo("DSPMultiDistributor found: chain items count as matching filters");

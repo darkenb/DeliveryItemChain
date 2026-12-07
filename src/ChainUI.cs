@@ -18,15 +18,24 @@ namespace DeliveryItemChain
         static readonly Color[] Glass = { new Color32(167, 233, 255, 40), new Color32(167, 233, 255, 92), new Color32(167, 233, 255, 32), Ink };
         static readonly Color Faded = new Color(1f, 1f, 1f, 0.5f);
 
-        static UIDispenserWindow host;
-        static Image openIcon;
-        static Text openCount;
-        static UIButton openTip;
-        static GameObject openWhite;
+        // One half-size slot per host: the distributor window and the control panel's distributor inspector.
+        sealed class Opener
+        {
+            public Image icon;
+            public Text count;
+            public UIButton tip;
+            public GameObject white;
+            public Func<PlanetFactory> factory;
+            public Func<int> id;
+            public Transform frame, layer;  // the chain window opens beside frame, as a child of layer
+            public Text label;              // text template for the chain window
+        }
+
+        static Opener winOpener, panelOpener, active;  // active: the host the chain window edits
 
         static GameObject win;
         static RectTransform root;
-        static Text summary;
+        static Text summary, labelTpl;
         static GameObject cellTpl;
         static readonly List<GameObject> tabs = new List<GameObject>();
         static readonly List<CellView> cells = new List<CellView>();
@@ -42,37 +51,70 @@ namespace DeliveryItemChain
             public ItemProto proto;
         }
 
-        static PlanetFactory Factory => host == null ? null : host.factory;
-        static DispenserComponent Dispenser
-        {
-            get
-            {
-                var f = Factory;
-                int id = host == null ? 0 : host.dispenserId;
-                return f == null || id <= 0 ? null : f.transport.dispenserPool[id];
-            }
-        }
-        static Chain Current => Factory == null ? null : Store.Get(Factory.planetId, host.dispenserId);
+        static PlanetFactory Factory => active?.factory();
+        static int HostId => active == null ? 0 : active.id();
+        static DispenserComponent Dispenser => DispenserOf(Factory, HostId);
+        static Chain Current => ChainOf(Factory, HostId);
+
+        static DispenserComponent DispenserOf(PlanetFactory f, int id) => f == null || id <= 0 ? null : f.transport.dispenserPool[id];
+        static Chain ChainOf(PlanetFactory f, int id) => f == null || id <= 0 ? null : Store.Get(f.planetId, id);
 
         [HarmonyPostfix, HarmonyPatch(typeof(UIDispenserWindow), "_OnOpen")]
         static void OnOpen(UIDispenserWindow __instance)
         {
-            host = __instance;
-            if (openIcon == null) BuildOpener(__instance);
-            RefreshOpener();
+            if (winOpener == null)
+            {
+                var w = __instance;
+                winOpener = BuildOpener(w.selectItemButton, w.playerModeText, () => w.factory, () => w.dispenserId, w.transform, w.transform.parent);
+                ((RectTransform)winOpener.tip.transform).anchoredPosition = new Vector2(108f, -24f);  // the game slot is 64 tall from -8; this one is centred on it
+                ((RectTransform)w.playerModeToggle.transform.parent).anchoredPosition += new Vector2(SlotShift, 0f);
+            }
+            RefreshOpeners();
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(UIDispenserWindow), "OnDispenserIdChange")]
-        static void OnIdChange(UIDispenserWindow __instance)
-        {
-            host = __instance;
-            if (openIcon == null) return;
-            RefreshOpener();
-            if (win != null && win.activeSelf) { if (__instance.dispenserId > 0) RefreshCells(); else Hide(); }
-        }
+        static void OnIdChange(UIDispenserWindow __instance) => IdChanged(winOpener, __instance.dispenserId);
 
         [HarmonyPostfix, HarmonyPatch(typeof(UIDispenserWindow), "_OnClose")]
-        static void OnClose() => Hide();
+        static void OnClose() { if (active == winOpener) Hide(); }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(UIControlPanelDispenserInspector), "_OnOpen")]
+        static void PanelOpen(UIControlPanelDispenserInspector __instance)
+        {
+            if (panelOpener == null)
+            {
+                var w = __instance;
+                var panel = w.GetComponentInParent<UIControlPanelWindow>();
+                var layer = (panel != null ? panel.transform : w.transform).parent;
+                panelOpener = BuildOpener(w.selectItemButton, w.playerModeText, () => w.factory, () => w.dispenserId, w.transform, layer);
+                PlaceBeside((RectTransform)w.selectItemButton.transform, (RectTransform)panelOpener.tip.transform);
+            }
+            RefreshOpeners();
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(UIControlPanelDispenserInspector), "OnDispenserIdChange")]
+        static void PanelIdChange(UIControlPanelDispenserInspector __instance) => IdChanged(panelOpener, __instance.dispenserId);
+
+        [HarmonyPostfix, HarmonyPatch(typeof(UIControlPanelDispenserInspector), "_OnClose")]
+        static void PanelClose() { if (active == panelOpener) Hide(); }
+
+        // The inspector refreshes every frame; the slot is redrawn only when a chain changed.
+        [HarmonyPostfix, HarmonyPatch(typeof(UIControlPanelDispenserInspector), "ValueToUI")]
+        static void PanelValueToUI()
+        {
+            if (panelOpener != null && seenVersion != Store.Version) { seenVersion = Store.Version; RefreshOpeners(); }
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(UIControlPanelDispenserInspector), "SetWarningTipVisible")]
+        static void PanelTipPrefix(UIControlPanelDispenserInspector __instance, ref int tipId) =>
+            SkipEmptyItemTip(__instance.factory, __instance.dispenserId, __instance.powerSystem, ref tipId);
+
+        static void IdChanged(Opener o, int id)
+        {
+            if (o == null) return;
+            RefreshOpeners();
+            if (active == o && win != null && win.activeSelf) { if (id > 0) RefreshCells(); else Hide(); }
+        }
 
         static void Hide()
         {
@@ -81,66 +123,99 @@ namespace DeliveryItemChain
 
         const float SlotShift = 28f;  // room for the half-size slot right of the game's filter slot
 
-        // A half-size copy of the game's own filter slot, right next to it; the mode boxes move over to make room.
-        static void BuildOpener(UIDispenserWindow w)
+        // A half-size copy of the game's own filter slot; the caller places it.
+        static Opener BuildOpener(UIButton slot, Text label, Func<PlanetFactory> factory, Func<int> id, Transform frame, Transform layer)
         {
-            var src = w.selectItemButton.gameObject;
+            var o = new Opener { factory = factory, id = id, frame = frame, layer = layer, label = label };
+            var src = slot.gameObject;
             var go = Object.Instantiate(src, src.transform.parent, false);
             go.name = "item-chain-slot";
             StripLocalizers(go);
             go.SetActive(true);
             var rt = (RectTransform)go.transform;
-            rt.anchoredPosition = new Vector2(108f, -24f);  // the game slot is 64 tall from -8; this one is centred on it
             rt.localScale = new Vector3(0.5f, 0.5f, 1f);
-            openWhite = rt.Find("white")?.gameObject;
-            openTip = go.GetComponent<UIButton>();
-            openTip.onClick += _ => Toggle();
-            openTip.onRightClick += _ => ResetChain();  // no X badge like the game slot: this one is half size
-            openTip.highlighted = false;  // the source may be locked by "recycle all" when copied
-            if (openTip.button != null) openTip.button.interactable = true;
-            openTip.tips.itemId = 0;
-            openTip.tips.type = UIButton.ItemTipType.Other;
-            if (openTip.tips.corner == 0) openTip.tips.corner = 2;
-            openTip.tips.width = 220;
-            openIcon = NewImage(rt, new Vector2(54f, 54f));
+            o.white = rt.Find("white")?.gameObject;
+            o.tip = go.GetComponent<UIButton>();
+            o.tip.onClick += _ => Toggle(o);
+            o.tip.onRightClick += _ => ResetChain(o);  // no X badge like the game slot: this one is half size
+            o.tip.highlighted = false;  // the source may be locked by "recycle all" when copied
+            if (o.tip.button != null) o.tip.button.interactable = true;
+            o.tip.tips.itemId = 0;
+            o.tip.tips.type = UIButton.ItemTipType.Other;
+            if (o.tip.tips.corner == 0) o.tip.tips.corner = 2;
+            o.tip.tips.width = 220;
+            o.icon = NewImage(rt, new Vector2(54f, 54f));
             // The slot's only click target is its "white" empty-slot layer, hidden once the chain has items; the icon takes clicks instead.
-            openIcon.raycastTarget = true;
-            openCount = Object.Instantiate(w.playerModeText, rt, false);
-            StripLocalizers(openCount.gameObject);
-            openCount.material = null;
-            openCount.raycastTarget = false;
-            openCount.alignment = TextAnchor.LowerRight;
-            openCount.fontSize = 24;  // drawn at half scale
-            openCount.color = Ink;
-            var cr = openCount.rectTransform;
+            o.icon.raycastTarget = true;
+            o.count = Object.Instantiate(label, rt, false);
+            StripLocalizers(o.count.gameObject);
+            o.count.material = null;
+            o.count.raycastTarget = false;
+            o.count.alignment = TextAnchor.LowerRight;
+            o.count.fontSize = 24;  // drawn at half scale
+            o.count.color = Ink;
+            var cr = o.count.rectTransform;
             cr.anchorMin = Vector2.zero;
             cr.anchorMax = Vector2.one;
             cr.pivot = new Vector2(0.5f, 0.5f);
             cr.anchoredPosition = new Vector2(2f, -2f);
             cr.sizeDelta = Vector2.zero;
-            ((RectTransform)w.playerModeToggle.transform.parent).anchoredPosition += new Vector2(SlotShift, 0f);
+            return o;
+        }
+
+        // The inspector's layout is read from the scene, not known here: the new slot goes right of the game slot,
+        // vertically centred, and every sibling right of the game slot on its height moves over (the inspector keeps their x).
+        static void PlaceBeside(RectTransform slot, RectTransform opener)
+        {
+            var s = new Vector3[4];
+            var b = new Vector3[4];
+            var c = new Vector3[4];
+            slot.GetWorldCorners(s);
+            float edge = s[2].x - (s[2].x - s[0].x) * 0.05f;
+            var moved = new List<string>();
+            foreach (Transform t in slot.parent)
+            {
+                if (t == slot || t == opener || !(t is RectTransform r)) continue;
+                r.GetWorldCorners(c);
+                if (c[0].x < edge || c[0].y >= s[1].y || c[1].y <= s[0].y) continue;
+                r.anchoredPosition += new Vector2(SlotShift, 0f);
+                moved.Add(t.name);
+            }
+            opener.GetWorldCorners(b);
+            float gap = (s[2].x - s[0].x) / 16f;
+            opener.position += new Vector3(s[2].x + gap - b[0].x, (s[0].y + s[1].y - b[0].y - b[1].y) / 2f, 0f);
+            Tech.Log?.LogInfo("Control panel chain slot placed; moved right: " + (moved.Count == 0 ? "nothing" : string.Join(", ", moved.ToArray())));
         }
 
         // The game puts the storage mode box back at x 120 on every refresh.
         [HarmonyPostfix, HarmonyPatch(typeof(UIDispenserWindow), "ValueToUI")]
         static void AfterValueToUI(UIDispenserWindow __instance)
         {
-            if (openIcon == null) return;
+            // A warning shown here while the game had none: give it the 37 px row the game adds for its own warnings.
+            if (forcedTip)
+            {
+                forcedTip = false;
+                ((RectTransform)__instance.transform).sizeDelta += new Vector2(0f, 37f);
+            }
+            if (winOpener == null) return;
             __instance.storageModeBox.anchoredPosition += new Vector2(SlotShift, 0f);
-            if (seenVersion != Store.Version) { seenVersion = Store.Version; RefreshOpener(); }  // guess button, load, other edits
+            if (seenVersion != Store.Version) { seenVersion = Store.Version; RefreshOpeners(); }  // guess button, load, other edits
         }
 
         static int seenVersion = -1;
+        static bool forcedTip;  // set by SetWarningTipVisible, which ValueToUI calls before sizing the window
+
+        [HarmonyPrefix, HarmonyPatch(typeof(UIDispenserWindow), "SetWarningTipVisible")]
+        static void TipPrefix(UIDispenserWindow __instance, ref int tipId) =>
+            SkipEmptyItemTip(__instance.factory, __instance.dispenserId, __instance.powerSystem, ref tipId);
 
         // Own item empty while the chain carries items: not an error, so the game's next warning (or none) shows instead.
-        [HarmonyPrefix, HarmonyPatch(typeof(UIDispenserWindow), "SetWarningTipVisible")]
-        static void TipPrefix(UIDispenserWindow __instance, ref int tipId)
+        static void SkipEmptyItemTip(PlanetFactory f, int id, PowerSystem ps, ref int tipId)
         {
-            var d = Dispenser;
-            if (tipId != 2 || d == null || (Current?.Items.Length ?? 0) == 0) return;
+            var d = DispenserOf(f, id);
+            if (tipId != 2 || d == null || ps == null || (ChainOf(f, id)?.Items.Length ?? 0) == 0) return;
             if (d.idleCourierCount + d.workCourierCount == 0) { tipId = 3; return; }
             if (d.holdupItemCount > 0) { tipId = 5; return; }
-            var ps = __instance.powerSystem;
             int net = ps.consumerPool[d.pcId].networkId;
             var pn = net > 0 ? ps.netPool[net] : null;
             tipId = (pn != null ? (float)pn.consumerRatio : 0f) < 0.0001f && d.energy < 100000 ? 4 : 0;
@@ -150,27 +225,37 @@ namespace DeliveryItemChain
         [HarmonyPostfix, HarmonyPatch(typeof(UIDispenserWindow), "SetWarningTipVisible")]
         static void TipPostfix(UIDispenserWindow __instance, int tipId)
         {
-            var d = Dispenser;
+            forcedTip = false;
+            var d = DispenserOf(__instance.factory, __instance.dispenserId);
             if (d == null) return;
-            bool show = tipId == 2 || Pairing.CanGuess(d, Current, Tech.Capacity);
+            var chain = ChainOf(__instance.factory, __instance.dispenserId);
+            bool show = tipId == 2 || Pairing.CanGuess(d, chain, Tech.Capacity);
+            forcedTip = show && tipId == 0;
             if (show && tipId == 0)
             {
                 __instance.warningTipBox.gameObject.SetActive(true);
-                __instance.warningTipText.text = d.filter == 0 ? "Distributor item empty" : "Item chain empty";
+                __instance.warningTipText.text = d.filter == 0 ? "Distributor item empty"
+                    : (chain == null || chain.Items.Length == 0 ? "Item chain empty" : "Unchained items in depot");
             }
             __instance.guessFilterButton.gameObject.SetActive(show);
             __instance.warningTipTextTrans.sizeDelta = new Vector2(show ? 255 : 364, __instance.warningTipTextTrans.sizeDelta.y);
         }
 
-        static void RefreshOpener()
+        static void RefreshOpeners()
         {
-            var c = Current;
+            if (winOpener != null) RefreshOpener(winOpener);
+            if (panelOpener != null) RefreshOpener(panelOpener);
+        }
+
+        static void RefreshOpener(Opener o)
+        {
+            var c = ChainOf(o.factory(), o.id());
             int n = c?.Items.Length ?? 0;
             var first = n > 0 ? LDB.items.Select(c.Items[0]) : null;
-            openIcon.sprite = first?.iconSprite;
-            openIcon.enabled = first != null;
-            if (openWhite != null) openWhite.SetActive(first == null);
-            openCount.text = n > 1 ? n.ToString(CultureInfo.InvariantCulture) : "";
+            o.icon.sprite = first?.iconSprite;
+            o.icon.enabled = first != null;
+            if (o.white != null) o.white.SetActive(first == null);
+            o.count.text = n > 1 ? n.ToString(CultureInfo.InvariantCulture) : "";
             var sb = new StringBuilder();
             if (n == 0) sb.Append("No chain items.");
             for (int i = 0; i < n; i++)
@@ -180,27 +265,29 @@ namespace DeliveryItemChain
                 sb.Append(c.Limits[i] > 0 ? "  max " + c.Limits[i].ToString("N0", CultureInfo.InvariantCulture) : "  unlimited");
             }
             sb.Append("\n\nMouse Left Click: Open Filter\nMouse Right Click: Reset Filter");
-            openTip.tips.tipTitle = "Item chain";
-            openTip.tips.tipText = sb.ToString();
+            o.tip.tips.tipTitle = "Item chain";
+            o.tip.tips.tipText = sb.ToString();
         }
 
-        static void Toggle()
+        static void Toggle(Opener o)
         {
-            if (win != null && win.activeSelf) { Hide(); return; }
+            if (win != null && win.activeSelf && active == o) { Hide(); return; }
+            active = o;
             if (Dispenser == null) return;
             if (win == null) BuildWindow();
+            if (root.parent != o.layer) root.SetParent(o.layer, false);
             LoadPages();
             Layout();
             win.SetActive(true);
             win.transform.SetAsLastSibling();
-            // Left of the distributor window, top edges level, by real corners in case another mod resized either.
+            // Left of the host window, top edges level, by real corners in case another mod resized either.
             var a = new Vector3[4];
             var b = new Vector3[4];
-            ((RectTransform)host.transform).GetWorldCorners(a);
+            ((RectTransform)o.frame).GetWorldCorners(a);
             root.GetWorldCorners(b);
             float gap = 10f * root.lossyScale.x;
             root.position += new Vector3(a[1].x - gap - b[2].x, a[1].y - b[1].y, 0f);
-            // Kept on screen: with the distributor window near the left edge it opens on the right side instead.
+            // Kept on screen: with the host window near the left edge it opens on the right side instead.
             var canvas = root.GetComponentInParent<Canvas>()?.rootCanvas;
             if (canvas == null) return;
             var c = new Vector3[4];
@@ -295,6 +382,12 @@ namespace DeliveryItemChain
             for (int i = 0; i < cells.Count; i++)
             {
                 var v = cells[i];
+                if (v.proto != null && v.limit != null && v.limit.isFocused)
+                {
+                    var f = Factory;
+                    if (f != null && Dispenser != null)
+                        Store.Set(f.planetId, HostId, (Current ?? new Chain(new int[0], new int[0])).WithLimit(v.proto.ID, Chain.ParseLimit(v.limit.text)));
+                }
                 v.proto = null;
                 v.go.SetActive(false);
                 ((RectTransform)v.go.transform).anchoredPosition = new Vector2(Left + i % cols * Cell, -GridTop - i / cols * CellH);
@@ -334,7 +427,7 @@ namespace DeliveryItemChain
             }
             int n = c?.Extra(Dispenser?.filter ?? 0) ?? 0;
             summary.text = n + " / " + Tech.Capacity + " chained items";
-            RefreshOpener();
+            RefreshOpeners();
         }
 
         static void Pick(int item)
@@ -353,18 +446,19 @@ namespace DeliveryItemChain
         {
             var f = Factory;
             if (f == null || Dispenser == null) return;
-            Store.Set(f.planetId, host.dispenserId, change(Current ?? new Chain(new int[0], new int[0])));
+            Store.Set(f.planetId, HostId, change(Current ?? new Chain(new int[0], new int[0])));
             f.transport.RefreshDispenserTraffic(0);  // keyId 0 rebuilds pairs without recalling bots already flying
             RefreshCells();
         }
 
-        static void ResetChain()
+        static void ResetChain(Opener o)
         {
-            var f = Factory;
-            if (f == null || Dispenser == null || Current == null) return;
-            Store.Set(f.planetId, host.dispenserId, null);
+            var f = o.factory();
+            int id = o.id();
+            if (DispenserOf(f, id) == null || ChainOf(f, id) == null) return;
+            Store.Set(f.planetId, id, null);
             f.transport.RefreshDispenserTraffic(0);
-            if (win != null && win.activeSelf) RefreshCells(); else RefreshOpener();  // RefreshCells needs the built window
+            if (win != null && win.activeSelf && active == o) RefreshCells(); else RefreshOpeners();  // RefreshCells needs the built window
         }
 
         static CellView NewCell()
@@ -391,7 +485,7 @@ namespace DeliveryItemChain
         {
             var src = UIRoot.instance.uiGame.generatorWindow.transform;
             cellTpl = src.Find("ray-receiver/switch-button-1").gameObject;
-            win = Object.Instantiate(src.gameObject, host.transform.parent, false);
+            win = Object.Instantiate(src.gameObject, active.layer, false);
             win.name = "DeliveryItemChain";
             Object.DestroyImmediate(win.GetComponent<UIPowerGeneratorWindow>());
             foreach (Transform c in win.transform) if (c.name != "panel-bg") Object.Destroy(c.gameObject);
@@ -410,7 +504,7 @@ namespace DeliveryItemChain
             title.text = "Item Chain";
             root = (RectTransform)win.transform;
 
-            var labelTpl = host.playerModeText;
+            labelTpl = active.label;
             summary = NewText(labelTpl, root, new Vector2(-40f, -58f), new Vector2(200f, 24f), TextAnchor.MiddleRight);
             var sr = summary.rectTransform;
             sr.anchorMin = sr.anchorMax = sr.pivot = new Vector2(1f, 1f);
@@ -469,12 +563,12 @@ namespace DeliveryItemChain
             bg.transform.SetParent(parent, false);
             Place(bg.rectTransform, pos, size);
             bg.color = Well;
-            var text = NewText(host.playerModeText, bg.transform, new Vector2(2f, 0f), new Vector2(size.x - 4f, size.y), TextAnchor.MiddleCenter);
+            var text = NewText(labelTpl, bg.transform, new Vector2(2f, 0f), new Vector2(size.x - 4f, size.y), TextAnchor.MiddleCenter);
             text.horizontalOverflow = HorizontalWrapMode.Wrap;
             text.supportRichText = false;
             text.fontSize = 11;
             text.color = Ink;
-            var hint = NewText(host.playerModeText, bg.transform, new Vector2(2f, 0f), new Vector2(size.x - 4f, size.y), TextAnchor.MiddleCenter);
+            var hint = NewText(labelTpl, bg.transform, new Vector2(2f, 0f), new Vector2(size.x - 4f, size.y), TextAnchor.MiddleCenter);
             hint.fontSize = 12;
             hint.text = "∞";
             var field = bg.gameObject.AddComponent<InputField>();

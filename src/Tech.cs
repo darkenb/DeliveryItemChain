@@ -256,27 +256,35 @@ namespace DeliveryItemChain
         static void InitPostfix(DispenserComponent __instance, PrefabDesc _desc) => __instance.energyMax = EnergyMax(_desc);
 
         // The game clamps the slider (and through its listener the setting) to the original maximum; keep the real setting.
+        // The control panel's distributor inspector builds the same slider the same way.
         [HarmonyPrefix, HarmonyPatch(typeof(UIDispenserWindow), "OnDispenserIdChange")]
-        static void ChargePrefix(UIDispenserWindow __instance, out long __state) => __state = ChargeSetting(__instance, out _, out _);
+        static void ChargePrefix(UIDispenserWindow __instance, out long __state) => __state = ChargeSetting(__instance.factory, __instance.dispenserId, out _, out _);
 
         [HarmonyPostfix, HarmonyPatch(typeof(UIDispenserWindow), "OnDispenserIdChange")]
-        static void ChargePostfix(UIDispenserWindow __instance, long __state)
+        static void ChargePostfix(UIDispenserWindow __instance, long __state) =>
+            KeepCharge(__instance.factory, __instance.dispenserId, __instance.maxChargePowerSlider, __state);
+
+        [HarmonyPrefix, HarmonyPatch(typeof(UIControlPanelDispenserInspector), "OnDispenserIdChange")]
+        static void PanelChargePrefix(UIControlPanelDispenserInspector __instance, out long __state) => __state = ChargeSetting(__instance.factory, __instance.dispenserId, out _, out _);
+
+        [HarmonyPostfix, HarmonyPatch(typeof(UIControlPanelDispenserInspector), "OnDispenserIdChange")]
+        static void PanelChargePostfix(UIControlPanelDispenserInspector __instance, long __state) =>
+            KeepCharge(__instance.factory, __instance.dispenserId, __instance.maxChargePowerSlider, __state);
+
+        static void KeepCharge(PlanetFactory f, int id, UnityEngine.UI.Slider slider, long before)
         {
-            long now = ChargeSetting(__instance, out var power, out int pc);
-            if (now < 0 || __state < 0) return;
-            var slider = __instance.maxChargePowerSlider;
+            long now = ChargeSetting(f, id, out var power, out int pc);
+            if (now < 0 || before < 0) return;
             slider.maxValue = (float)(slider.maxValue * ChargeScale);
-            power.consumerPool[pc].workEnergyPerTick = __state;
-            slider.value = __state / 5000f;  // listener writes the same setting back and refreshes the label
-            power.consumerPool[pc].workEnergyPerTick = __state;
+            power.consumerPool[pc].workEnergyPerTick = before;
+            slider.value = before / 5000f;  // listener writes the same setting back and refreshes the label
+            power.consumerPool[pc].workEnergyPerTick = before;
         }
 
-        static long ChargeSetting(UIDispenserWindow w, out PowerSystem power, out int pc)
+        static long ChargeSetting(PlanetFactory f, int id, out PowerSystem power, out int pc)
         {
             power = null; pc = 0;
-            var f = w.factory;
             var pool = f?.transport?.dispenserPool;
-            int id = w.dispenserId;
             if (pool == null || id <= 0 || id >= pool.Length || pool[id] == null || pool[id].id != id || f.powerSystem == null) return -1;
             power = f.powerSystem;
             pc = pool[id].pcId;

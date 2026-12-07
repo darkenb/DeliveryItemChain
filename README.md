@@ -4,7 +4,7 @@ A logistics distributor sitting on a depot normally moves one item. This mod let
 
 ## Use
 
-1. Open a distributor. Right next to the game's own item slot there is a half-size copy of it: empty while the chain is empty, otherwise the first chain item with the item count. Hovering it lists the chain.
+1. Open a distributor. Right next to the game's own item slot there is a half-size copy of it: empty while the chain is empty, otherwise the first chain item with the item count. Hovering it lists the chain. The Control Panel's distributor view (I key) has the same slot.
 2. Click it. A grid like the replicator's opens with every item your research has unlocked so far, modded items included, one tab per item page.
 3. Items start faded (50%). Click one to add it to the chain: it turns full and a box appears under it. Click again to remove it.
 4. The box under an item is the most of that item this depot will hold through bots. Empty means unlimited (the default). Bots do not bring more than that.

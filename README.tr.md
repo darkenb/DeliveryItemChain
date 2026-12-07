@@ -4,7 +4,7 @@ Depo üzerindeki lojistik dağıtıcı normalde tek bir ürün taşır. Bu mod o
 
 ## Kullanım
 
-1. Bir dağıtıcıyı açın. Oyunun kendi ürün kutusunun hemen sağında onun yarı boyutlu bir kopyası vardır: zincir boşken boş, doluyken ilk zincir ürünü ve ürün sayısı. Üzerine gelince zincir listelenir.
+1. Bir dağıtıcıyı açın. Oyunun kendi ürün kutusunun hemen sağında onun yarı boyutlu bir kopyası vardır: zincir boşken boş, doluyken ilk zincir ürünü ve ürün sayısı. Üzerine gelince zincir listelenir. Kontrol Paneli'nin dağıtıcı görünümünde (I tuşu) da aynı kutu vardır.
 2. Ona tıklayın. Replikatördeki gibi bir ızgara açılır: araştırmanızla şimdiye kadar açılmış bütün ürünler, mod ürünleri dahil, her ürün sayfası için bir sekme.
 3. Ürünler önce soluk (%50) görünür. Birine tıklayınca zincire eklenir: tam görünüme geçer ve altında bir kutu çıkar. Tekrar tıklamak çıkarır.
 4. Ürünün altındaki kutu, bu deponun o üründen botlarla en fazla ne kadar tutacağıdır. Boş = sınırsız (varsayılan). Botlar bunun üzerinde ürün getirmez.
