@@ -7,9 +7,9 @@ using BepInEx;
 using crecheng.DSPModSave;
 using HarmonyLib;
 
-[assembly: AssemblyVersion("1.0.5.0")]
-[assembly: AssemblyFileVersion("1.0.5.0")]
-[assembly: AssemblyInformationalVersion("1.0.5")]
+[assembly: AssemblyVersion("1.0.6.0")]
+[assembly: AssemblyFileVersion("1.0.6.0")]
+[assembly: AssemblyInformationalVersion("1.0.6")]
 
 namespace DeliveryItemChain
 {
@@ -424,9 +424,10 @@ namespace DeliveryItemChain
         }
     }
 
-    [BepInPlugin(Guid, "BUG_DeliveryItemChain", "1.0.5")]
+    [BepInPlugin(Guid, "BUG_DeliveryItemChain", "1.0.6")]
     [BepInDependency("crecheng.DSPModSave")]
     [BepInDependency("Appun.DSP.plugin.MultiDistributor", BepInDependency.DependencyFlags.SoftDependency)]  // loaded first when present, for the hook
+    [BepInDependency("bug.dsp.modspatch", BepInDependency.DependencyFlags.SoftDependency)]  // BUG_ModsPatch carries the MultiDistributor rematch fix
     public class Plugin : BaseUnityPlugin, IModCanSave
     {
         public const string Guid = "bug.dsp.deliveryitemchain";
@@ -642,16 +643,14 @@ namespace DeliveryItemChain
                 if (item != d.filter && item != 5003) __instance.resource.items[item] = (int)Math.Min(int.MaxValue, Pairing.Stock(d, item));
         }
 
-        // Soft hook into DSPMultiDistributor: its rematch check would recall bots on chain pairs it cannot see.
+        // Soft hook into the DSPMultiDistributor rematch check (in BUG_ModsPatch, or an older DSPMultiDistributor build):
+        // it would recall bots on chain pairs it cannot see.
         public static void HookMultiDistributor(Harmony harmony, BepInEx.Logging.ManualLogSource log)
         {
-            Type type = null;
+            System.Reflection.MethodInfo target = null;
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                type = asm.GetType("DSPMultiDistributor.Main", false);
-                if (type != null) break;
-            }
-            var target = type == null ? null : type.GetMethod("FiltersMatch", AccessTools.all);
+                foreach (var name in new[] { "ModsPatch.MultiDistributorFixes", "DSPMultiDistributor.Main" })
+                    target = target ?? asm.GetType(name, false)?.GetMethod("FiltersMatch", AccessTools.all);
             if (target == null) return;
             harmony.Patch(target, postfix: new HarmonyMethod(typeof(Patches), nameof(FiltersMatchPostfix)));
             log.LogInfo("DSPMultiDistributor found: chain items count as matching filters");

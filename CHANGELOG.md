@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.6
+
+- The DSPMultiDistributor rematch fix now lives in BUG_ModsPatch 1.0.22; chain items still count as matching filters with it. Older DSPMultiDistributor builds that carry the fix are still found.
+
 ## 1.0.5
 
 - Made `Pairing.Build` truly copy-on-write: fresh `Slot` instances are populated off-thread and published atomically via `volatile Slot[] Slots` while preserving `Process` round-robin indices; `Rotation.Enter` snapshots `c.Slots` into a local once per tick.

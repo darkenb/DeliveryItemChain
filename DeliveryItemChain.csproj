@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>  <!-- versions are set in src/Logic.cs -->
     <AssemblyName>BUG_DeliveryItemChain</AssemblyName>
     <LangVersion>latest</LangVersion>
     <!-- Override for your install: dotnet build -c Release "-p:DSPGamePath=..." "-p:BepInExCorePath=..." -->

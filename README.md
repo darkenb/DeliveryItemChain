@@ -39,7 +39,7 @@ The limit counts the item in the whole depot stack under the distributor. Items 
 ## Compatibility
 
 - Saves: chains are stored by DSPModSave in the mod save file, not in the game save. Removing the mod leaves the game save untouched; distributors fall back to their own single item.
-- DSPMultiDistributor: works side by side and is recommended. Its rematch check also accepts chain items, so bots on chain trips are not recalled when pairs are refreshed. Without it the game sends a chain bot back home (items kept, trip wasted) whenever a partner distributor is built, removed or has its settings changed.
+- DSPMultiDistributor: works side by side and is recommended, together with BUG_ModsPatch 1.0.22 or later, which carries its rematch fix. That rematch check also accepts chain items, so bots on chain trips are not recalled when pairs are refreshed. Without it the game sends a chain bot back home (items kept, trip wasted) whenever a partner distributor is built, removed or has its settings changed.
 - GenesisBook, LogisticsBotsTweaks, Multifunction, UXAssist, ErrorAnalyzer: checked, no overlap (they change bot speed, capacity, energy, or hover text only).
 - Upgrade techs use ids 9311-9336. If another mod already uses one of them, that line is skipped and the log says so.
 - Removing the mod: research of the upgrade techs is dropped by the game; distributors keep the larger energy storage they had in the save until rebuilt.

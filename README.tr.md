@@ -39,7 +39,7 @@ Sınır, dağıtıcının altındaki bütün depo yığınındaki ürünü sayar
 ## Uyumluluk
 
 - Kayıt: zincirler oyun kaydına değil, DSPModSave ile mod kayıt dosyasına yazılır. Mod kaldırılırsa oyun kaydı bozulmaz; dağıtıcılar kendi tek ürünlerine döner.
-- DSPMultiDistributor: birlikte çalışır ve önerilir. Onun yeniden eşleştirme kontrolü zincir ürünlerini de kabul eder; eşler yenilenince zincir seferindeki botlar geri çağrılmaz. O olmadan, eş bir dağıtıcı kurulduğunda, söküldüğünde ya da ayarı değiştiğinde oyun zincir botunu eve geri gönderir (ürün kaybolmaz, sefer boşa gider).
+- DSPMultiDistributor: birlikte çalışır ve önerilir; yeniden eşleştirme düzeltmesini taşıyan BUG_ModsPatch 1.0.22 veya sonrası ile kullanın. Bu yeniden eşleştirme kontrolü zincir ürünlerini de kabul eder; eşler yenilenince zincir seferindeki botlar geri çağrılmaz. O olmadan, eş bir dağıtıcı kurulduğunda, söküldüğünde ya da ayarı değiştiğinde oyun zincir botunu eve geri gönderir (ürün kaybolmaz, sefer boşa gider).
 - GenesisBook, LogisticsBotsTweaks, Multifunction, UXAssist, ErrorAnalyzer: kontrol edildi, çakışma yok (yalnızca bot hızı, kapasitesi, enerji ya da bilgi kartı metnine dokunuyorlar).
 - Yükseltme teknolojileri 9311-9336 kimliklerini kullanır. Başka bir mod bunlardan birini kullanıyorsa o hat atlanır ve log'a yazılır.
 - Mod kaldırılırsa: yükseltme araştırmaları oyun tarafından düşürülür; dağıtıcılar kayıttaki büyük enerji depolarını yeniden kurulana kadar korur.
