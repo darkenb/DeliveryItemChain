@@ -35,7 +35,8 @@ namespace DeliveryItemChain
 
         static GameObject win;
         static RectTransform root;
-        static Text summary, labelTpl;
+        static Text title, hint, summary, labelTpl;
+        static readonly UIButton[] languageButtons = new UIButton[3];
         static GameObject cellTpl;
         static readonly List<GameObject> tabs = new List<GameObject>();
         static readonly List<CellView> cells = new List<CellView>();
@@ -234,8 +235,8 @@ namespace DeliveryItemChain
             if (show && tipId == 0)
             {
                 __instance.warningTipBox.gameObject.SetActive(true);
-                __instance.warningTipText.text = d.filter == 0 ? "Distributor item empty"
-                    : (chain == null || chain.Items.Length == 0 ? "Item chain empty" : "Unchained items in depot");
+                __instance.warningTipText.text = Lang.T(d.filter == 0 ? "Distributor item empty"
+                    : (chain == null || chain.Items.Length == 0 ? "Item chain empty" : "Unchained items in depot"));
             }
             __instance.guessFilterButton.gameObject.SetActive(show);
             __instance.warningTipTextTrans.sizeDelta = new Vector2(show ? 255 : 364, __instance.warningTipTextTrans.sizeDelta.y);
@@ -257,15 +258,14 @@ namespace DeliveryItemChain
             if (o.white != null) o.white.SetActive(first == null);
             o.count.text = n > 1 ? n.ToString(CultureInfo.InvariantCulture) : "";
             var sb = new StringBuilder();
-            if (n == 0) sb.Append("No chain items.");
+            if (n == 0) sb.Append(Lang.T("No chain items."));
             for (int i = 0; i < n; i++)
             {
                 if (i > 0) sb.Append('\n');
-                sb.Append(LDB.items.Select(c.Items[i])?.name ?? "#" + c.Items[i]);
-                sb.Append(c.Limits[i] > 0 ? "  max " + c.Limits[i].ToString("N0", CultureInfo.InvariantCulture) : "  unlimited");
+                sb.Append(Lang.F(c.Limits[i] > 0 ? "{0}  max {1}" : "{0}  unlimited", LDB.items.Select(c.Items[i])?.name ?? "#" + c.Items[i], c.Limits[i].ToString("N0", CultureInfo.InvariantCulture)));
             }
-            sb.Append("\n\nMouse Left Click: Open Filter\nMouse Right Click: Reset Filter");
-            o.tip.tips.tipTitle = "Item chain";
+            sb.Append("\n\n" + Lang.T("Mouse Left Click: Open Filter\nMouse Right Click: Reset Filter"));
+            o.tip.tips.tipTitle = Lang.T("Item Chain");
             o.tip.tips.tipText = sb.ToString();
         }
 
@@ -343,7 +343,8 @@ namespace DeliveryItemChain
 
         static void Layout()
         {
-            float width = Math.Max(cols * Cell + 2 * Left, 420f), height = GridTop + rows * CellH + 44f;
+            // Wide enough for the grid, and for the tabs with the language buttons right of them.
+            float width = Math.Max(cols * Cell + 2 * Left, Math.Max(420f, Left + pages.Count * (Tab + 2f) + 190f)), height = GridTop + rows * CellH + 44f;
             root.sizeDelta = new Vector2(width, height);
             foreach (var t in tabs) Object.Destroy(t);
             tabs.Clear();
@@ -426,7 +427,7 @@ namespace DeliveryItemChain
                 }
             }
             int n = c?.Extra(Dispenser?.filter ?? 0) ?? 0;
-            summary.text = n + " / " + Tech.Capacity + " chained items";
+            summary.text = Lang.F("{0} / {1} chained items", n, Tech.Capacity);
             RefreshOpeners();
         }
 
@@ -436,7 +437,7 @@ namespace DeliveryItemChain
             int filter = Dispenser?.filter ?? 0;
             if (!c.Has(item) && item != filter && c.Extra(filter) >= Tech.Capacity)
             {
-                UIRealtimeTip.Popup("Chain is full: research Distributor Item Chain for more (" + Tech.Capacity + "/" + Tech.MaxStage + ")", false);
+                UIRealtimeTip.Popup(Lang.F("Chain is full: research {0} for more ({1}/{2})", Lang.T("Distributor Item Chain"), Tech.Capacity, Tech.MaxStage), false);
                 return;
             }
             Apply(x => x.Toggle(item));
@@ -500,20 +501,55 @@ namespace DeliveryItemChain
             var close = win.transform.Find("panel-bg/btn-box/close-wnd-btn").GetComponent<Button>();
             close.onClick = new Button.ButtonClickedEvent();
             close.onClick.AddListener(Hide);
-            var title = win.transform.Find("panel-bg/title-text").GetComponent<Text>();
-            title.text = "Item Chain";
+            title = win.transform.Find("panel-bg/title-text").GetComponent<Text>();
             root = (RectTransform)win.transform;
 
             labelTpl = active.label;
-            summary = NewText(labelTpl, root, new Vector2(-40f, -58f), new Vector2(200f, 24f), TextAnchor.MiddleRight);
+            summary = NewText(labelTpl, root, new Vector2(-34f, -84f), new Vector2(200f, 24f), TextAnchor.MiddleRight);
             var sr = summary.rectTransform;
             sr.anchorMin = sr.anchorMax = sr.pivot = new Vector2(1f, 1f);
-            var hint = NewText(labelTpl, root, new Vector2(Left, 14f), new Vector2(600f, 24f), TextAnchor.MiddleLeft);
+            hint = NewText(labelTpl, root, new Vector2(Left, 14f), new Vector2(600f, 24f), TextAnchor.MiddleLeft);
             var hr = hint.rectTransform;
             hr.anchorMin = hr.anchorMax = hr.pivot = new Vector2(0f, 0f);
-            hint.text = "Click an item to add or remove it. Box under an item: most this depot holds; empty = unlimited.";
             hint.fontSize = 12;
+            var names = new[] { "EN", "中文", "TR" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                var l = (Language)i;
+                var go = NewButton(root, Vector2.zero, new Vector2(46f, 24f), () => SetLanguage(l));
+                var rt = (RectTransform)go.transform;
+                rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(1f, 1f);  // the window's width follows the item grid
+                rt.anchoredPosition = new Vector2(-34f - (names.Length - 1 - i) * 50f, -56f);
+                var label = go.GetComponentInChildren<Text>(true);
+                label.text = names[i];
+                label.color = Ink;
+                label.fontSize = 14;
+                label.alignment = TextAnchor.MiddleCenter;
+                label.rectTransform.anchorMin = Vector2.zero;
+                label.rectTransform.anchorMax = Vector2.one;
+                label.rectTransform.pivot = new Vector2(0.5f, 0.5f);
+                label.rectTransform.anchoredPosition = label.rectTransform.sizeDelta = Vector2.zero;
+                languageButtons[i] = go.GetComponent<UIButton>();
+                foreach (var t in languageButtons[i].transitions) if (t.target != null && !(t.target is Text)) t.highlightColorOverride = Accent;
+            }
+            Relabel();
             win.SetActive(false);
+        }
+
+        static void SetLanguage(Language l)
+        {
+            if (l == Lang.Current) return;
+            Plugin.language.Value = Lang.Current = l;
+            Tech.Retitle();
+            Relabel();
+            RefreshCells();
+        }
+
+        static void Relabel()
+        {
+            title.text = Lang.T("Item Chain");
+            hint.text = Lang.T("Click an item to add or remove it. Box under an item: most this depot holds; empty = unlimited.");
+            for (int i = 0; i < languageButtons.Length; i++) languageButtons[i].highlighted = i == (int)Lang.Current;
         }
 
         static GameObject NewButton(Transform parent, Vector2 pos, Vector2 size, UnityEngine.Events.UnityAction onClick)

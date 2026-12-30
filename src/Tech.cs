@@ -171,6 +171,7 @@ namespace DeliveryItemChain
             Traverse.Create(set).Field("dataIndices").SetValue(index);
             if (set.Select(added[0].ID) != added[0]) throw new InvalidOperationException("tech index not rebuilt");
             foreach (var p in added) p.Preload();
+            Retitle();
             for (int line = 0; line < 3; line++)
             {
                 if (Tiers[line] == null) continue;
@@ -178,6 +179,22 @@ namespace DeliveryItemChain
                 foreach (var p in Tiers[line]) { p.Preload2(); Traverse.Create(p).Field("_iconSprite").SetValue(sprite); }
             }
             Log?.LogInfo("Added " + added.Count + " upgrade techs at x " + x0 + " step " + dx + ", y " + y0 + " step " + dy + ", after tech " + pre);
+        }
+
+        // Name, Desc and Conclusion keep the English texts; the game shows these.
+        public static void Retitle()
+        {
+            if (Tiers == null) return;
+            foreach (var line in Tiers)
+            {
+                if (line == null) continue;
+                foreach (var p in line)
+                {
+                    p.name = Lang.T(p.Name);
+                    p.description = Lang.T(p.Desc);
+                    p.conclusion = Lang.T(p.Conclusion);
+                }
+            }
         }
 
         // The tech that unlocks the distributor's recipe, so the lines open with it on any tech tree.

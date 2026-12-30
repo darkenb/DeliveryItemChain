@@ -7,9 +7,9 @@ using BepInEx;
 using crecheng.DSPModSave;
 using HarmonyLib;
 
-[assembly: AssemblyVersion("1.0.6.0")]
-[assembly: AssemblyFileVersion("1.0.6.0")]
-[assembly: AssemblyInformationalVersion("1.0.6")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
 
 namespace DeliveryItemChain
 {
@@ -424,18 +424,21 @@ namespace DeliveryItemChain
         }
     }
 
-    [BepInPlugin(Guid, "BUG_DeliveryItemChain", "1.0.6")]
+    [BepInPlugin(Guid, "BUG_DeliveryItemChain", "1.1.0")]
     [BepInDependency("crecheng.DSPModSave")]
     [BepInDependency("Appun.DSP.plugin.MultiDistributor", BepInDependency.DependencyFlags.SoftDependency)]  // loaded first when present, for the hook
     [BepInDependency("bug.dsp.modspatch", BepInDependency.DependencyFlags.SoftDependency)]  // BUG_ModsPatch carries the MultiDistributor rematch fix
     public class Plugin : BaseUnityPlugin, IModCanSave
     {
         public const string Guid = "bug.dsp.deliveryitemchain";
+        internal static BepInEx.Configuration.ConfigEntry<Language> language;
         static bool refreshPending;
         Harmony harmony;
 
         void Awake()
         {
+            language = Config.Bind("General", "Language", Language.English, "Language of the mod's texts; also chosen in the item chain window.");
+            Lang.Current = language.Value;
             harmony = new Harmony(Guid);
             harmony.PatchAll(typeof(Patches));
             harmony.PatchAll(typeof(ChainUI));
@@ -606,7 +609,7 @@ namespace DeliveryItemChain
         [HarmonyPostfix, HarmonyPatch(typeof(BuildTool_Addon), nameof(BuildTool_Addon.CheckBuildConditions))]
         static void CursorPostfix(BuildTool_Addon __instance)
         {
-            if (CopiedDistributor(__instance) && __instance.actionBuild?.model != null) __instance.actionBuild.model.cursorText += "\r\nCancel Copy Settings  [Right Click]";
+            if (CopiedDistributor(__instance) && __instance.actionBuild?.model != null) __instance.actionBuild.model.cursorText += "\r\n" + Lang.T("Cancel Copy Settings  [Right Click]");
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(BuildingParameters), nameof(BuildingParameters.PasteToFactoryObject))]

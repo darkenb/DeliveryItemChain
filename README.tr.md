@@ -11,6 +11,7 @@ Depo üzerindeki lojistik dağıtıcı normalde tek bir ürün taşır. Bu mod o
 5. Dünyada dağıtıcının üzerine gelin: bilgi kartı zincirdeki her ürünü depo yığınındaki miktarıyla gösterir.
 6. Yarı boyutlu kutuya sağ tıklamak bütün zinciri temizler.
 7. Bir dağıtıcıyı SHIFT ile kopyalamak zincirini ve limitlerini de kopyalar (ayar yapıştırma ve blueprint de). Tek sağ tık kopyayı iptal eder.
+8. Ürün zinciri penceresindeki EN / 中文 / TR düğmeleri, geliştirmeler dahil modun metinlerinin dilini seçer (varsayılan İngilizce; `BepInEx/config/bug.dsp.deliveryitemchain.cfg` dosyasında saklanır).
 
 Dağıtıcının kendi ürün kutusu, oyuncu ve depo modları ve bot ayarları eskisi gibi çalışır. Zincir ürünleri aynı modları kullanır: sağlayıcı dağıtıcı hepsini sunar, talep eden hepsini ister. Bir zincir ürünü, o ürünü kendi ürünü olarak ya da kendi zincirinde taşıyan diğer dağıtıcılarla eşleşir.
 

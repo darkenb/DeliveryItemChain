@@ -11,6 +11,7 @@ A logistics distributor sitting on a depot normally moves one item. This mod let
 5. Hover the distributor in the world: the hover card lists every chain item with its stock in the depot stack.
 6. Right-click the half-size slot to clear the whole chain.
 7. Shift-copying a distributor copies its chain and limits too (also paste and blueprints). One right click cancels the copy.
+8. The EN / 中文 / TR buttons in the item chain window set the language of the mod's texts, its upgrades included (English by default; kept in `BepInEx/config/bug.dsp.deliveryitemchain.cfg`).
 
 The distributor's own item slot, its player and storage modes and the bot settings work as before. The chain items use the same modes: a supply distributor offers all of them, a demand distributor asks for all of them. A chain item matches other distributors whether they have that item as their own item or in their own chain.
 
